@@ -571,11 +571,24 @@ def _extract_ymd(raw: str) -> str:
 
 _DOCKET_YEAR_RE = re.compile(r"[（(〔\[]((?:19|20)\d{2})[）)〕\]]")
 _TERMINAL_FILING_STATUSES: frozenset[str] = frozenset({"已立案", "已撤回", "审核通过"})
+_HISTORICAL_DOCKET_GRACE_DAYS = 90
 
 
 def _extract_docket_year(text: str) -> int | None:
     m = _DOCKET_YEAR_RE.search(str(text or ""))
     return int(m.group(1)) if m else None
+
+
+def _is_historical_docket_year(
+    docket_year: int | None,
+    ref_day: dt.date,
+    *,
+    grace_days: int = _HISTORICAL_DOCKET_GRACE_DAYS,
+) -> bool:
+    """Return True only when a prior docket year is past the post-year-end grace window."""
+    if docket_year is None or docket_year >= ref_day.year:
+        return False
+    return (ref_day - dt.date(docket_year, 12, 31)).days > grace_days
 
 
 def _days_since_ymd(ymd: str, today: dt.date) -> int | None:
@@ -598,7 +611,7 @@ def reconcile_stale_case_states(
     *,
     today: dt.date | None = None,
 ) -> dict[str, int]:
-    """Close historical court-* cases (prior docket years with no open deadlines/actions) and terminal/stale filing-* records."""
+    """Close historical court-* cases (prior docket years past the 90-day grace window with no open deadlines/actions) and terminal/stale filing-* records."""
     ref_day = today or dt.datetime.now(TZ).date()
     closed_court = 0
     closed_filing = 0
@@ -611,7 +624,7 @@ def reconcile_stale_case_states(
             if _has_open_work(data):
                 continue
             docket_year = _extract_docket_year(str(refs.get("case_no") or data.get("title") or ""))
-            if docket_year is not None and docket_year < ref_day.year:
+            if _is_historical_docket_year(docket_year, ref_day):
                 store.update(cid, stage="closed")
                 store.add_event(
                     cid,
@@ -668,8 +681,7 @@ def sync_unclosed_court_cases_to_case_state(
         item_upd_ymd = _extract_ymd(str(item.get("updated_at") or item.get("filed_date") or ""))
         upd_age = _days_since_ymd(item_upd_ymd, ref_day)
         is_historical_dormant = (
-            docket_year is not None
-            and docket_year < ref_day.year
+            _is_historical_docket_year(docket_year, ref_day)
             and not future_hearing_ymd
             and (upd_age is None or upd_age > 90)
         )
