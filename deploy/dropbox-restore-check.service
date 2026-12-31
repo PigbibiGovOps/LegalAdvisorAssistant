@@ -1,0 +1,13 @@
+[Unit]
+Description=Rehearse recovery into private temporary storage
+After=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=6h
+Nice=15
+IOSchedulingClass=idle
+EnvironmentFile=-%h/.config/legal-advisor/bot.env
+Environment=PATH=%h/legal-advisor/.venv/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/legal-advisor
+ExecStart=%h/legal-advisor/scripts/sync_dropbox.sh --rehearse

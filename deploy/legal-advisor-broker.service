@@ -1,0 +1,18 @@
+[Unit]
+Description=Legal advisor agent operation broker
+After=network-online.target
+
+[Service]
+Type=notify
+EnvironmentFile=%h/.config/legal-advisor/bot.env
+Environment=PATH=%h/legal-advisor/.venv/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/.config/legal-advisor
+UMask=0077
+ExecCondition=/usr/bin/test ${ADVISOR_AGENT_SANDBOX} = on
+ExecStartPre=/bin/bash %h/legal-advisor/scripts/setup_playwright_mcp.sh --sandbox
+ExecStart=%h/legal-advisor/.venv/bin/python3 %h/legal-advisor/scripts/agent_broker.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

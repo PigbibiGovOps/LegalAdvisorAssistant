@@ -1,0 +1,28 @@
+{
+  "_comment": "petition/evaluate: 信访评价（满意/基本满意/不满意）。用 Playwright MCP 实际打开页面后填写选择器；坐标/易变 CSS 不要用。",
+  "portal_url": "https://<平台入口>",
+  "channel": "petition",
+  "display_name": "信访评价（满意/基本满意/不满意）",
+  "steps": [
+    {
+      "action": "goto",
+      "url": "https://<入口页>",
+      "post_wait_ms": 1200
+    },
+    {
+      "action": "wait",
+      "selector": "<目标菜单/表单入口>",
+      "timeout_ms": 20000
+    },
+    {
+      "action": "click",
+      "selector": "<目标菜单/表单入口>"
+    }
+  ],
+  "receipt_keywords": [
+    "提交成功",
+    "受理编号",
+    "查询码",
+    "申请编号"
+  ]
+}

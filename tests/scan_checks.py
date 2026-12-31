@@ -1,0 +1,531 @@
+import isolated_home  # noqa: F401
+import copy
+import json
+import os
+from contextlib import nullcontext
+import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import court_feeds as feeds
+import deadline_watch as watch
+import petition_window
+import private_trace as trace
+import watch_polling as polling
+from adapters.consumer12315 import Consumer12315Adapter
+
+ROOT = "https://zxfw.court.gov.cn/yzw/"
+SERVICE = "sdfw/list"
+CASES = "yzw-zxfw-ajfw/api/v1/ajlist"
+FILINGS = "yzw-zxfw-lafw/api/v3/layy"
+AUTH = dict(ok=False, status="AUTH_REQUIRED")
+
+
+def response(route, body):
+    return SimpleNamespace(url=ROOT + route, status=200, json=lambda: body)
+
+
+def control(click=None):
+    loc = MagicMock()
+    loc.first = loc
+    loc.count.return_value = int(click is not None)
+    loc.is_visible.return_value = click is not None
+    loc.is_enabled.return_value = True
+    loc.all.return_value = []
+    if click:
+        loc.click.side_effect = lambda **kw: click()
+    return loc
+
+
+class Court:
+    def __init__(self, methods=()):
+        self.methods = methods
+        self.actions = []
+        self.page = MagicMock(url="synthetic")
+        self.page.context.pages = [self.page]
+        self.page.locator.side_effect = self.locate
+        self.page.get_by_text.side_effect = self.text
+        self.page.evaluate.side_effect = self.evaluate
+        self.view = dict(tables=[], text="")
+        self.feed = feeds.CourtFeeds()
+
+    def text(self, pattern, **options):
+        loc = control()
+        loc.get_by_text.return_value.first.count.return_value = 0
+        if pattern is feeds._MORE and "more" in self.methods:
+            return control(lambda: self.turn("more"))
+        loc.or_.return_value.filter.return_value.first.count.return_value = 0
+        return loc
+
+    def locate(self, selector):
+        loc = control()
+        loc.get_by_text.return_value.first.count.return_value = 0
+        if selector == feeds._NEXT and "next" in self.methods:
+            return control(lambda: self.turn("next"))
+        if "pagin" in selector and "number" in self.methods:
+            loc.get_by_text.side_effect = lambda text, **kw: control(lambda: self.turn("number", int(text)))
+        if selector == "select:visible" and "size" in self.methods:
+            select = MagicMock()
+            select.locator.return_value.all_text_contents.return_value = ["10条/页", "50条/页", "20条/页"]
+            select.select_option.side_effect = lambda index, **kw: self.turn("size", index)
+            loc.all.return_value = [select]
+        return loc
+
+    def evaluate(self, script):
+        if "scrollHeight" in script:
+            if "scroll" in self.methods:
+                self.turn("scroll")
+                return True
+            return False
+        return self.view
+
+    def send(self, endpoint, rows, total):
+        self.feed.observe(response(endpoint, dict(data=dict(list=rows, total=total))))
+
+    def turn(self, method, number=2):
+        self.actions.append((method, number))
+        if method != self.methods[-1]:
+            return
+        self.send(CASES, [dict(cah=str(i)) for i in range(20)], 20)
+
+    def read(self, signed_in):
+        if not signed_in:
+            self.feed.menus.add("filings")
+            def visit():
+                self.feed.observe(response("api/layy", dict(code=401)))
+            self.feed.open_menu(self.page, control(visit), "我的立案", "filings")
+            return dict(AUTH, **self.feed.coverage())
+        self.feed = feeds.CourtFeeds()
+        self.send(SERVICE, [], 1)
+        self.send(FILINGS, [dict(id=str(n)) for n in range(10)], 10)
+        self.send(CASES, [dict(cah=str(n)) for n in range(10)], 20)
+        self.feed.paginate(self.page, "我的案件")
+        return dict(ok=True, **self.feed.coverage())
+
+
+def poll(channel, read, login, state, dry=False, adapter=None):
+    return polling._poll_channel(channel, adapter or SimpleNamespace(), read, login, credentials=True,
+                                 prior_poll=True, state=state, dry_run=dry)[0]
+
+
+def expired():
+    feed = petition_window.PetitionList()
+    feed.check_coverage(100)
+    return AUTH
+
+
+def replay(root):
+    court = Court(("next", "never"))
+    signed = []
+    def login():
+        signed.append(True)
+        return dict(status="AUTH_OK")
+
+    def late():
+        time.sleep(.2)
+        (root / "late").touch()
+        return trace.unreadable("12315")
+
+    with patch.object(trace, "private_dir", return_value=root), patch.dict(trace.BUDGET, {"12315": .07}):
+        with trace.scan():
+            poll("court_online", lambda: court.read(signed), login, {})
+            for channel in ("womail", "sms", "leads"):
+                trace.bounded(channel, lambda: dict(ok=True), None)
+            poll("petition", expired, lambda: dict(AUTH, reason="timeout"), {})
+            trace.bounded("12315", late, None)
+            time.sleep(.25)
+        return trace.read("watch")[-1]["phases"]
+
+
+def history(check, root):
+    rows = replay(root)
+    keys = [(r["phase"], r["reason"], r.get("pages"), r.get("rows")) for r in rows]
+    check("Scan replay: court authentication and coverage are independent",
+          ("filings", "partial", 0, 0) in keys and ("login", "ok", 0, 0) in keys
+          and ("cases", "stalled", 0, 0) in keys and ("cases", "partial", 1, 10) in keys
+          and ("deliveries", "partial", 1, 0) in keys and ("filings", "ok", 1, 10) in keys
+          and ("poll", "partial", 0, 0) in keys and any(r.get("segments") == ["api", "layy", "yzw"] for r in rows))
+    check("Scan replay: independent reads, expired petition and no post-timeout callback",
+          [(r["channel"], r["reason"]) for r in rows if r["phase"] == "poll"] ==
+          [("court_online", "partial"), ("womail", "ok"), ("sms", "ok"), ("leads", "ok"),
+           ("petition", "auth"), ("12315", "timeout")]
+          and ("list", "partial", 0, 0) in keys and ("login", "timeout", 0, 0) in keys
+          and not (root / "late").exists())
+
+
+def service(check):
+    row = dict(documentName="合成文书", caseNo="demo", sendTime="earlier", serviceTime="later",
+               signStatus="待签收", deliveryId="sample")
+    for body in ([row], {"records": [row]}, {"data": {"odd": [row]}},
+                 {"result": {"page": {"custom": [row], "totalCount": 1}}}):
+        f = feeds.CourtFeeds()
+        f.observe(response(SERVICE, body))
+        items = f.rows["deliveries"]
+        check("Delivery semantics survive wrapper and field changes",
+              f.complete_list("deliveries") and len(items) == 1 and items[0]["wsmc"] == "合成文书"
+              and items[0]["ah"] == "demo" and items[0]["sdsj"] == "later"
+              and items[0]["fssj"] == "earlier" and not feeds.downloadable(items[0]))
+    for data in ({"list": [dict(unrecognized="private")]}, {"total": 1}, {"list": [], "total": 1},
+                 {"list": [], "total": "unknown"}, {"items": None}, {"list": [], "hasMore": True}):
+        portal = Court()
+        f = portal.feed
+        f.observe(response(SERVICE, {"data": data}))
+        check("Unproven delivery emptiness never clears the streak", not f.complete_list("deliveries"))
+        portal.view = dict(text="共 1 条", tables=[[["案号", "文书名称", "签收状态"], ["demo", "样本", "待签收"]]])
+        f.read_pages(portal.page, "文书送达")
+        check("Visible delivery recovered, explicit continuation still needs another page",
+              len(f.rows["deliveries"]) == 1 and f.complete_list("deliveries") != bool(data.get("hasMore")))
+    portal = Court()
+    portal.feed.observe(response(SERVICE, {"data": {"total": 1}}))
+    portal.view["text"] = "案号：demo\n文书名称：样本\n签收状态：未签收"
+    portal.feed.read_pages(portal.page, "文书送达")
+    check("Visible labelled delivery without table", portal.feed.complete_list("deliveries"))
+    for body in ({"data": []}, {"data": {"records": [], "total": "0"}}, {"rows": [], "total": 0}):
+        f = feeds.CourtFeeds()
+        f.observe(response(SERVICE, body))
+        check("Explicit empty delivery list is complete", f.complete_list("deliveries"))
+
+
+def pagination(check):
+    for methods in (("next",), ("number",), ("more",), ("scroll",), ("size",),
+                    ("next", "number"), ("next", "scroll"), ("next", "more")):
+        court = Court(methods)
+        court.read(True)
+        check("Court page two by " + "/".join(methods), court.feed.complete_list("cases")
+              and len(court.feed.rows["cases"]) == 20 and len(court.actions) == len(methods)
+              and court.actions[-1][1] == (1 if methods[-1] == "size" else 2))
+    court = Court(("next",))
+    court.turn = lambda method, number=2, turn=court.turn: turn(method, number) if court.actions else court.actions.append(method)
+    court.read(True)
+    check("A control that was not ready gets a second look", court.feed.complete_list("cases"))
+    court = Court(("next", "number", "never"))
+    court.read(True)
+    check("Two different stalled actions preserve incomplete first ten",
+          not court.feed.complete_list("cases") and court.actions == [("next", 2), ("number", 2)] * 2)
+
+
+def renewal(check, root):
+    state = {}
+    with patch.object(trace, "private_dir", return_value=root), patch.object(trace, "LOGIN_BUDGET", .1):
+        with trace.scan():
+            snap = poll("petition", expired, lambda: time.sleep(.4), state)
+        check("Interrupted renewal has priority but does not increment refusals",
+              snap.get("renewal") == "timeout" and state.get("renew_first") == "petition"
+              and not state.get("reauth_backoff"))
+        path = root / "gap-state"
+        watch.save_notify_state(path, state)
+        state = watch.load_notify_state(path)
+        order = []
+        def reject():
+            order.append("login")
+            return AUTH
+        with patch.object(trace, "_save"):
+            failed = poll("petition", lambda: order.append("read") or AUTH, reject, state)
+            blocked = poll("petition", expired, reject, state)
+        check("Resume login first, distinguish refusal from backoff",
+              order == ["login"] and failed["renewal"] == "refused" and blocked["renewal"] == "backoff"
+              and state["reauth_backoff"]["petition"]["consecutive_failures"] == 1)
+    with patch.object(trace, "LOGIN_BUDGET", 1), patch.dict(trace.BUDGET, petition=.18), trace.scan():
+        sequence = iter([AUTH, dict(ok=True)])
+        def read():
+            time.sleep(.06)
+            return dict(next(sequence), left=trace.left())
+        retry = poll("petition", read, lambda: time.sleep(.22) or dict(status="AUTH_OK"), {})
+        check("Login can exceed the full reading budget and the retry has its own clock",
+              retry["ok"] and retry["left"] > .05)
+
+
+def preview(check, root):
+    import session_manager
+    mgr = session_manager.SessionManager(root / "session")
+    mgr.state_path("petition").write_text("{}")
+    state = dict(reauth_backoff={"petition": dict(consecutive_failures=1)}, auth_expired={"petition": {}})
+    path = root / "protected"
+    watch.save_notify_state(path, state)
+    original, before = copy.deepcopy(state), path.read_bytes()
+    from auth_challenge import AuthChallengeStore
+    adapter = SimpleNamespace(sessions=mgr, challenges=AuthChallengeStore(root / "challenges"))
+    adapter.challenges.active_file.write_text("protected")
+    def read():
+        adapter.challenges.clear()
+        adapter.sessions.write_metadata("petition", status="AUTH_OK")
+        adapter.sessions.state_path("petition").write_text("changed")
+        return AUTH
+    with patch.dict(os.environ, DEADLINE_NOTIFY_STATE_FILE=str(path)), patch.object(trace, "private_dir", return_value=root):
+        with trace.scan(dry=True):
+            poll("petition", read, lambda: (root / "login").touch(), state, True, adapter)
+        entry = trace.read("watch")[-1]
+    check("Preview preserves session exports, notification state and backoff, traces no login",
+          state == original and before == path.read_bytes() and mgr.state_path("petition").read_text() == "{}"
+          and adapter.challenges.active_file.read_text() == "protected"
+          and not mgr.metadata_path("petition").exists() and not (root / "login").exists() and entry["dry"]
+          and any(r.get("attempted") is False for r in entry["phases"]))
+
+
+def run(check, root):
+    root = root / "synthetic-scan"
+    root.mkdir()
+    history(check, root)
+    service(check)
+    pagination(check)
+    renewal(check, root)
+    preview(check, root)
+    consumer(check, root)
+    unknown_lists(check, root)
+    page_reader(check, root)
+    news(check)
+    waiting(check)
+    open_first(check)
+    delayed(check, root)
+    cli(check, root)
+    carry(check, root)
+
+
+def _consumer(root, body, page_text, slow=False, signed=False):
+    import session_manager
+    mgr = session_manager.SessionManager(root / "consumer")
+    adapter = Consumer12315Adapter(session_mgr=mgr)
+    ctx = MagicMock()
+    ctx.cookies.return_value = []
+    page = ctx.pages[0]
+    page.url = "https://example.test/list"
+    page.inner_text.return_value = page_text
+    button = control(lambda: emit())
+    page.locator.side_effect = lambda selector: control() if "password" in selector else button
+    def emit(*args, **kwargs):
+        if slow:
+            time.sleep(.5)
+            (root / "late-page").touch()
+        resp = SimpleNamespace(status=200, json=lambda: body, url="https://www.12315.cn/cuser/portal/listCase")
+        page.on.call_args.args[1](resp)
+    page.goto.side_effect = emit
+    ctx.close.side_effect = lambda: (root / "closed").touch()
+    pw = MagicMock()
+    pw.chromium.launch_persistent_context.return_value = ctx
+    api = SimpleNamespace(sync_playwright=lambda: nullcontext(pw))
+    with patch.dict(sys.modules, {"playwright.sync_api": api}), patch.object(session_manager, "resolve_chromium_bin"), \
+         patch.object(adapter, "_is_logged_in_page", return_value=signed or not page_text):
+        return trace.bounded("12315", adapter.fetch_cases, None)
+
+
+def waiting(check):
+    from petition_window import PetitionList
+    feed = PetitionList.__new__(PetitionList)
+    feed.pages, feed.failed, feed.reserve = 1, False, 3
+    ticks = []
+    def tick(_):
+        ticks.append(1)
+        feed.pages += len(ticks) == 100
+    page = SimpleNamespace(wait_for_timeout=tick)
+    check("A petition page that needs ten seconds is still read", feed.wait(page, 1) and len(ticks) == 100)
+    check("A mailbox refresh without a verdict is no failure",
+          trace._outcome({"next_poll": 5}) == "ok" and trace._outcome({"ok": False}) == "failed")
+
+
+def consumer(check, root):
+    cases = [
+        ({"unrecognized": "secret"}, "", "missing_key"),
+        ({"rows": [{"ID": "secret"}]}, "", "invalid_row"),
+        ({"code": 401}, "", "signed_out"),
+        ({}, "请先登录", "signed_out"),
+        ({}, "系统维护中", "maintenance"),
+        ({"message": "系统维护中"}, "", "maintenance"),
+    ]
+    with patch.object(trace, "private_dir", return_value=root):
+        for body, page, reason in cases:
+            with trace.scan():
+                snap = _consumer(root, body, page)
+            phases = trace.read("watch")[-1]["phases"]
+            check("Consumer list reason " + reason,
+                  snap and snap.get("reason") == reason and (snap["status"] == "AUTH_REQUIRED") == (reason == "signed_out")
+                  and phases[-2]["reason"] == reason and "secret" not in str(phases))
+        with trace.scan():
+            ok = _consumer(root, {"rows": []}, "")
+        check("Two verified consumer tabs succeed", ok and ok["ok"])
+        slow = root / "slow"
+        with trace.scan(), patch.dict(trace.BUDGET, {"12315": .2}):
+            answer = _consumer(slow, {}, "", True)
+        time.sleep(.55)
+        check("Timed-out adapter closes the browser and cannot save a session or late diagnostic",
+              answer is None and (slow / "closed").exists() and not (slow / "late-page").exists()
+              and not list((slow / "consumer").rglob("*.json"))
+              and [r["reason"] for r in trace.read("watch")[-1]["phases"]] == ["timeout"])
+
+
+def unknown_lists(check, root):
+    with patch.object(trace, "private_dir", return_value=root):
+        case = dict(ID="A1", statusName="办理中", entName="secret")
+        listed = [
+            ("Cases under another name one level deeper are read", {"data": {"page": {"caseItems": [case]}}}, True),
+            ("An empty list does not hide the filled one", {"data": [], "result": {"rows": [case]}}, True),
+            ("A zero total is an account without cases", {"data": {"total": 0, "rows": None}}, False),
+        ]
+        for name, body, filled in listed:
+            with trace.scan():
+                snap = _consumer(root, body, "")
+            check(name, snap and snap["ok"] and bool(snap["cases"]) == filled)
+        with trace.scan():
+            snap = _consumer(root, {"data": {"total": 3, "tabs": [{"13800138000": "secret", "label": "secret"}]}}, "")
+        shapes = [p["shape"] for p in trace.read("watch")[-1]["phases"] if "shape" in p]
+        check("An unknown answer leaves its field names and no value",
+              snap["reason"] == "missing_key" and "data.tabs[].label:str" in shapes[0]
+              and "secret" not in str(shapes) and "138" not in str(shapes))
+
+
+def page_reader(check, root):
+    """The visible page replaces an unknown data format, but never with a value the page does not show."""
+    import page_lists
+    shown = ("我的投诉 登记编号 被投诉企业 状态 提交时间 AB20261201 示例甲公司 已受理 2026-12-01 "
+             "AB20261120 示例乙公司 终止调解 2026-11-20 共 2 条")
+    rows = [dict(case_no="AB20261201", enterprise="示例甲公司", status="已受理", created_at="2026-12-01"),
+            dict(case_no="AB20261120", enterprise="示例乙公司", status="终止调解", created_at="2026-11-20")]
+    def answer(rows, **more):
+        return "好的：" + json.dumps(dict(rows=rows, **more), ensure_ascii=False)
+    good = page_lists.checked(answer(rows, total=2), shown)
+    check("A visible list is read completely", good["rows"] == rows and not good["partial"])
+    check("More cases than the page shows is a part", page_lists.checked(answer(rows, total=12), shown)["partial"])
+    swapped = [dict(rows[0], status="终止调解"), dict(rows[1], status="已受理")]
+    invented = [dict(rows[0], status="已办结"), rows[1]]
+    bad = [answer(swapped), answer(invented), answer([dict(rows[0], case_no="AB999999")]), answer(None), answer([], empty=""),
+           answer([], empty="暂无记录"), answer([rows[0], rows[0]]), "看不到", answer(["x"])]
+    check("Swapped, invented, doubled or missing values are refused", all(page_lists.checked(a, shown) is None for a in bad))
+    check("An empty account needs the page's own words",
+          page_lists.checked(answer([], empty="暂无记录"), "我的投诉 暂无记录") == dict(rows=[], partial=False))
+    unknown = {"payload": "x"}
+    with patch.object(trace, "private_dir", return_value=root), patch.object(page_lists, "ask", return_value=answer(rows, total=9)):
+        with trace.scan():
+            snap = _consumer(root, unknown, shown, signed=True)
+    check("An unknown format is read from the page", snap["ok"] and snap["partial"] and len(snap["cases"]) == 2
+          and snap["cases"][0]["kind"] == "complaint")
+
+
+def news(check):
+    import consumer_lists
+    today = consumer_lists.dt.date.today()
+    day = lambda n: (today - consumer_lists.dt.timedelta(days=n)).isoformat()
+    row = lambda no, name, status, age: dict(case_no=no, enterprise=name, status=status, created_at=day(age), kind="complaint")
+    tell = Consumer12315Adapter.summarize_12315_updates
+    old, fresh = row("1", "甲", "终止调解", 200), row("2", "乙", "不予受理", 5)
+    check("The first complete read does not dig out old cases", [a["case_no"] for a in tell(dict(cases=[old, fresh]), None)] == ["2"]
+          and not tell(dict(cases=[old]), dict(cases=[])))
+    before = dict(cases=[row("id-1", "甲", "已受理", 90), row("id-2", "乙", "已受理", 60)])
+    part = dict(cases=[row("AB1", "甲", "已办结", 90)], partial=True)
+    check("Another numbering still finds the known case, a partial list keeps the rest",
+          [a["case_no"] for a in tell(part, before)] == ["AB1"] and [c["enterprise"] for c in part["cases"]] == ["甲", "乙"])
+    check("Dates in words count too", consumer_lists.stale(dict(created_at="2026年1月2日 10:00"), consumer_lists.dt.date(2026, 12, 1))
+          and not consumer_lists.stale(dict(created_at="昨天")))
+    check("The same state in another numbering is no news", not tell(dict(cases=[row("AB1", "甲", "已受理", 90)]), before))
+    import portal_lists
+    captured, seen, shapes = [], set(), []
+    scalar_resp = SimpleNamespace(url="https://www.12315.cn/cuser/portal/listCaseCount", status=200, json=lambda: 1)
+    list_resp = SimpleNamespace(
+        url="https://www.12315.cn/cuser/portal/listCase", status=200,
+        json=lambda: dict(maxCount=1, pageSet=[dict(ID="16530000000001", MDSENAME="示例商铺", CLZT="4", TSRQ="2026-12-20")]),
+    )
+    with patch.object(trace, "shape", side_effect=lambda *a, **k: shapes.append(a)):
+        portal_lists.receive(scalar_resp, "report", Consumer12315Adapter._read_list, captured, seen, "12315.cn", "listcase")
+        portal_lists.receive(list_resp, "report", Consumer12315Adapter._read_list, captured, seen, "12315.cn", "listcase")
+    check("12315 scalar count endpoint does not log false missing_key",
+          "missing_key" not in seen and not shapes and seen == {"report"} and len(captured) == 1,
+          (seen, shapes, captured))
+
+
+def open_first(check):
+    import court_lists
+    from adapters.court_online import is_court_case_closed
+    check("Open status must not match a closed substring",
+          not is_court_case_closed("未结案") and is_court_case_closed("已结案"))
+    court = Court()
+    court.send(CASES, [dict(cah="closed")], 1)
+    tabs = []
+    def display(key):
+        tabs.append(key)
+        court.send(CASES, [dict(cah=key)], 1)
+    controls = [control(lambda: display("open")), control(lambda: display("closed"))]
+    with patch.object(court_lists, "case_tabs", return_value=controls), patch.object(court_lists, "selected", return_value=False), \
+         patch.object(trace, "left", side_effect=lambda: 10 if not tabs else 3):
+        court.feed.read_pages(court.page, "我的案件")
+    check("Limited time goes to open cases first", tabs == ["open"] and court.feed.rows["cases"][0]["cah"] == "open"
+          and not court.feed.complete_list("cases"))
+
+
+def delayed(check, root):
+    state, path = {}, root / "delayed"
+    def poll(failed):
+        return polling.part_notice(state, "court_online", "synthetic/deliveries", failed, "", False)
+    with patch.object(polling.time, "time", return_value=100) as clock:
+        poll(True)
+        clock.return_value += 86400
+        poll(True)
+        full = "今天要开庭。\n今天要举证。\n今天要上诉。"
+        first = watch.quiet.finish(full, state, [], None)
+        watch.save_notify_state(path, state)
+        state = watch.load_notify_state(path)
+        line, button = watch.quiet.finish(None, state, [], None)
+        state = watch.load_notify_state(path)
+        retry = watch.quiet.finish(None, state, [], None)[0]
+        watch.save_notify_state(path, state)
+        state = watch.load_notify_state(path)
+        clock.return_value += 400000
+        poll(True)
+        repeated = watch.quiet.finish(None, state, [], None)
+        poll(False)
+        poll(True)
+        clock.return_value += 86400
+        poll(True)
+        again = watch.quiet.finish(None, state, [], None)[0]
+    check("Gap waits for room, replays after failed send, resets only on recovery",
+          first == (full, None) and line == retry == again and "送达" in line and not button
+          and repeated == (None, None) and watch.quiet.valid(line))
+
+
+def cli(check, root):
+    from contextlib import ExitStack, redirect_stdout
+    from io import StringIO
+    import gh_auth_cli
+    state = root / "cli-state"
+    args = ["deadline_watch", "--dry-run", "--force", "--no-ai-polish", "--case-state-dir", str(root / "cases"),
+            "--ledger", str(root / "absent"), "--check-womail", "--check-sms", "--check-court", "--check-petition",
+            "--check-12315", "--check-leads"]
+    with ExitStack() as stack:
+        enter = stack.enter_context
+        enter(redirect_stdout(StringIO()))
+        enter(patch.object(sys, "argv", args))
+        enter(patch.dict(os.environ, DEADLINE_NOTIFY_STATE_FILE=str(state)))
+        enter(patch.object(watch, "maybe_delegate"))
+        enter(patch.object(watch, "run_daily_autonomous_planner"))
+        enter(patch.object(watch, "default_petition_cursor_path", return_value=root / "petition-history"))
+        enter(patch.object(watch, "_court_cursor", return_value=root / "court-history"))
+        enter(patch.object(watch.sr, "is_sms_relay_configured", return_value=True))
+        enter(patch.object(watch.sms_backlog, "fetch", return_value=[]))
+        enter(patch.object(gh_auth_cli, "load_local_leads", return_value=([], "")))
+        enter(patch.object(trace, "private_dir", return_value=root))
+        enter(patch.object(watch.channel_login, "can_renew", return_value=True))
+        enter(patch.object(watch.ca.CourtOnlineAdapter, "fetch_cases", return_value=AUTH))
+        enter(patch.object(watch.ca.WoMailAdapter, "check_inbox_updates", return_value=dict(ok=True)))
+        enter(patch.object(watch.ca.PetitionAdapter, "fetch_petitions", return_value=AUTH))
+        enter(patch.object(Consumer12315Adapter, "fetch_cases", return_value=dict(ok=True, cases=[])))
+        for resume in (None, "petition"):
+            watch.save_notify_state(state, dict(renew_first=resume, reauth_backoff={"petition": {"cooldown_until": 1}}))
+            before = state.read_bytes()
+            code = watch.main()
+            phases = trace.read("watch")[-1]["phases"]
+            order = [r["channel"] for r in phases if r["phase"] == "poll"]
+            attempts = [r["attempted"] for r in phases if r["phase"] == "login"]
+            check("Six-source preview, court first unless a renewal is pending",
+                  code == 0 and state.read_bytes() == before and order[0] == (resume or "court_online")
+                  and sorted(order) == sorted(trace.BUDGET) and attempts == [False] * 4)
+
+
+def carry(check, root):
+    path = root / "carry"
+    watch.save_notify_state(path, {})
+    state = watch.load_notify_state(path)
+    state.update(renew_first="petition", reauth_backoff={"court_online": {"consecutive_failures": 1}})
+    state["poll_failures"]["petition"] = {"alerted": True}
+    watch.save_matching_attempts(path, state, False)
+    pending = watch.load_notify_state(path)
+    check("Failed delivery retains renewal scheduling without acknowledging the warning",
+          pending["renew_first"] == "petition" and pending["reauth_backoff"] == state["reauth_backoff"]
+          and not pending["poll_failures"])

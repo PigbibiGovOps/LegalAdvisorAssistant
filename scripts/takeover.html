@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>完成验证</title>
+<style nonce="NONCE">
+* {box-sizing:border-box}
+body {margin:0;background:#f2f5f5;color:#173735;font:16px/1.5 system-ui,"PingFang SC",sans-serif;
+  display:flex;flex-direction:column;height:100dvh;overflow:hidden;overscroll-behavior:none}
+header,footer {display:flex;align-items:center;gap:10px;padding:12px 16px;flex:none}
+header {background:#fff;padding-top:calc(12px + env(safe-area-inset-top));box-shadow:0 1px 0 #183e3914;z-index:1}
+strong {font-size:18px;display:block}
+#state {font-size:13px;color:#496960}
+#state.warn {color:#983b0e}
+button {border:0;font:inherit;font-weight:600;border-radius:14px;min-height:46px;padding:8px 16px;
+  background:#006953;color:white;touch-action:manipulation;margin-left:auto;white-space:nowrap}
+button:active {background:#004f40}
+main {flex:1;overflow:hidden;position:relative;touch-action:none;background:white;max-width:700px;width:100%;margin:auto}
+img {position:absolute;transform-origin:0 0;user-select:none;-webkit-touch-callout:none;touch-action:none}
+footer {padding-bottom:calc(10px + env(safe-area-inset-bottom));font-size:13px;color:#47625e}
+footer button {background:#dcece7;color:#16574c;min-height:40px;font-size:14px}
+#keys {position:fixed;top:1px;left:1px;width:1px;height:1px;opacity:.01;border:0;font-size:16px;pointer-events:none}
+#end {margin:auto;max-width:85%;text-align:center;font-weight:600;font-size:19px}
+[hidden]{display:none}
+</style>
+<header><div><strong id="title">完成验证</strong><div id="state" role="status">正在打开页面…</div></div>
+<button id="finish">做好了</button></header>
+<main><img draggable="false" id="view" alt="网站画面" hidden></main>
+<textarea id="keys" aria-label="在网页中输入" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"></textarea>
+<footer>轻点输入，滑动翻页，双指缩放或移动<button id="fit">看全页</button></footer>
+<div id="end" role="status" hidden></div>
+<script nonce="NONCE">
+history.replaceState(null,'','/');
+const el=id=>document.getElementById(id), img=el('view'), box=img.parentNode, keys=el('keys');
+let info={}, tag='', closed=false, offline=false, last=Date.now(), timer, fetching=false;
+let scale=1, tx=0, ty=0, overview=false;
+function status(text,warn=false) {
+  el('state').textContent=text;
+  el('state').classList.toggle('warn',warn);
+}
+function end(text) {
+  closed=true;
+  keys.blur();
+  img.removeAttribute('src');
+  for (const item of document.querySelectorAll('header,main,footer,#keys')) item.hidden=true;
+  el('end').hidden=false;
+  el('end').textContent=text;
+}
+function paint() {
+  const w=img.naturalWidth*scale, h=img.naturalHeight*scale;
+  tx=Math.max(Math.min(0,box.clientWidth-w),Math.min(0,tx));
+  ty=Math.max(Math.min(0,box.clientHeight-h),Math.min(0,ty));
+  img.style.transform='translate('+tx+'px,'+ty+'px) scale('+scale+')';
+}
+function fit(all) {
+  overview=all;
+  const w=img.naturalWidth, h=img.naturalHeight;
+  if(!w) return;
+  const [x,y,width]=info.focus || [w/2,0,390];
+  scale=all ? Math.min(box.clientWidth/w,box.clientHeight/h) :
+    box.clientWidth/Math.min(w,Math.max(390,width+44));
+  tx=box.clientWidth/2-x*scale;
+  ty=box.clientHeight*.32-y*scale;
+  el('fit').textContent=all?'放大':'看全页';
+  paint();
+}
+el('fit').onclick=()=>fit(!overview);
+window.addEventListener('resize',paint);
+function wake() {
+  last=Date.now();
+  if(!fetching){ clearTimeout(timer); timer=setTimeout(refresh,40); }
+}
+async function request(path,opts) {
+  const ctrl=new AbortController(), limit=setTimeout(()=>ctrl.abort(),4500);
+  try {
+    const response=await fetch('/'+path,{...opts,cache:'no-store',signal:ctrl.signal});
+    if(response.status===403) end('页面已关闭，请回到聊天里查看。');
+    if(!response.ok) throw Error();
+    return response;
+  } finally {clearTimeout(limit)}
+}
+function lost() {
+  offline=true;
+  status('连接断了，正在重新连接…',true);
+}
+async function refresh() {
+  if(closed || fetching) return;
+  fetching=true;
+  try {
+    const r=await request('frame',{headers:tag?{'If-None-Match':tag}:{}});
+    if(r.headers.get('Content-Type')==='application/json') {
+      if((await r.json()).authenticated) end('已经好了，我接着办。');
+      return;
+    }
+    const fresh=JSON.parse(r.headers.get('X-View'));
+    const initial=!tag;
+    const changed=info.scene!==fresh.scene;
+    info=fresh;
+    if(r.status!==204) {
+      const url=URL.createObjectURL(await r.blob());
+      try { img.src=url; await img.decode(); img.hidden=false; }
+      finally {URL.revokeObjectURL(url)}
+      tag=r.headers.get('ETag');
+      if(initial || changed) fit(false);
+    }
+    el('title').textContent=info.title || '完成验证';
+    status(info.message || (offline?'已重新连接':'完成后我会接着办'),!!info.message);
+    offline=false;
+  } catch { lost(); }
+  finally {
+    fetching=false;
+    if(!closed) timer=setTimeout(refresh,offline?900:Date.now()-last<3000?105:1050);
+  }
+}
+const queue=[];
+let busy=false;
+async function flush() {
+  if(busy) return;
+  busy=true;
+  try {
+    while(queue.length && !closed) {
+      const [path,data]=queue.shift();
+      await request(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+      wake();
+    }
+  } catch { queue.length=0; lost(); }
+  finally {busy=false}
+}
+function send(path,data={}) {
+  if(closed || offline) return;
+  if(path==='move' && queue.at(-1)?.[0]==='move') queue.pop();
+  queue.push([path,data]);
+  flush();
+}
+el('finish').onclick=()=>{keys.blur();status('我来检查一下…');send('finish')};
+function point(e) {
+  const r=img.getBoundingClientRect(), clamp=n=>Math.min(.9999,Math.max(0,n));
+  return {rx:clamp((e.clientX-r.left)/r.width),ry:clamp((e.clientY-r.top)/r.height)};
+}
+function keyboard(p) {
+  const field=(info.fields || []).find(([x,y,w,h])=>p.rx>=x && p.rx<=x+w && p.ry>=y && p.ry<=y+h);
+  if(!field) return keys.blur();
+  keys.inputMode=field[4];
+  keys.value=' ';
+  keys.focus({preventScroll:true});
+  keys.setSelectionRange(1,1);
+  const bottom=(field[1]+field[3])*img.naturalHeight*scale+ty;
+  ty-=Math.max(0,bottom-box.clientHeight*.55);
+  paint();
+}
+let composing=false;
+function input(e) {
+  if(composing || e.isComposing) return;
+  const text=keys.value.replace(/^ /,'');
+  if(e.inputType?.startsWith('delete') || !keys.value) send('key',{key:'Backspace'});
+  else if(e.inputType==='insertLineBreak' || text==='\n') send('key',{key:'Enter'});
+  else if(text) send('type',{text});
+  keys.value=' ';
+}
+keys.oncompositionstart=()=>{composing=true};
+keys.oncompositionend=e=>{
+  composing=false;
+  if(!e.data){ keys.value=' ';return; }
+  setTimeout(()=>{if(keys.value!==' ')input({})},0);
+};
+keys.oninput=input;
+keys.onkeydown=e=>{
+  if(!composing && !e.isComposing && ['Backspace','Delete','Enter'].includes(e.key)) {
+    e.preventDefault(); send('key',{key:e.key});
+  }
+};
+const pointers=new Map();
+let start,prev,mode,hold,pinch;
+function pair() {
+  const [a,b]=pointers.values(), r=box.getBoundingClientRect();
+  return {x:(a.clientX+b.clientX)/2-r.left,y:(a.clientY+b.clientY)/2-r.top,
+    dist:Math.max(1,Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY))};
+}
+function down() {
+  keys.blur();
+  mode='drag';
+  send('down',point(start));
+}
+box.onpointerdown=e=>{
+  if(img.hidden || offline || (!pointers.size && e.target!==img)) return;
+  box.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId,e);
+  clearTimeout(hold);
+  if(pointers.size>1) {
+    if(mode==='drag') send('up',point(prev));
+    mode='zoom'; pinch=pair(); return;
+  }
+  start=prev=e;mode='tap';
+  hold=setTimeout(down,380);
+};
+box.onpointermove=e=>{
+  if(!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId,e);
+  if(mode==='zoom') {
+    if(pointers.size<2) return;
+    const p=pair(), next=Math.max(.15,Math.min(4,scale*p.dist/pinch.dist));
+    tx=p.x-(pinch.x-tx)*next/scale;ty=p.y-(pinch.y-ty)*next/scale;
+    scale=next; pinch=p;paint();return;
+  }
+  const x=e.clientX-start.clientX,y=e.clientY-start.clientY;
+  if(mode==='tap') {
+    if(Math.hypot(x,y)<6) return;
+    clearTimeout(hold);
+    if(Math.abs(y)>Math.abs(x)*1.35) mode='scroll'; else down();
+  }
+  if(mode==='drag') send('move',point(e));
+  if(mode==='scroll') {
+    keys.blur();
+    const dy=e.clientY-prev.clientY, old=ty;
+    ty+=dy; paint();
+    const rest=Math.round((ty-old-dy)/scale);
+    if(rest) send('scroll',{dy:rest});
+  }
+  prev=e;
+};
+function release(e) {
+  if(!pointers.delete(e.pointerId)) return;
+  clearTimeout(hold);
+  if(mode==='drag') send('up',point(e));
+  if(mode==='tap' && e.type==='pointerup') {
+    const p=point(e);
+    keyboard(p); send('click',p);
+  }
+}
+box.onpointerup=box.onpointercancel=release;
+box.oncontextmenu=e=>e.preventDefault();
+window.addEventListener('online',wake);
+refresh();
+</script>
+</html>

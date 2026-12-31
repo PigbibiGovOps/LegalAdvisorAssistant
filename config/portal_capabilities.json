@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "description": "Platform action matrix: every site action the advisor may run, its risk tier, spec template, and whether automation is forbidden.",
+  "actions": {
+    "12309": {
+      "submit_supervision": {"label": "控告/申诉/行政检察监督提交", "risk": "C", "requires_approval": true, "spec_template": "12309_supervision.example.json"},
+      "query_progress": {"label": "案件程序性信息/办理进度查询", "risk": "A", "requires_approval": false, "spec_template": "12309_query.example.json"},
+      "supplement_material": {"label": "补充材料/补正", "risk": "C", "requires_approval": true, "spec_template": "12309_supplement.example.json"},
+      "download_document": {"label": "文书/答复下载", "risk": "A", "requires_approval": false, "spec_template": "12309_download.example.json"}
+    },
+    "petition": {
+      "submit": {"label": "提交信访件", "risk": "C", "requires_approval": true, "spec_template": "petition_generic.example.json"},
+      "query_progress": {"label": "查询办理进度/答复", "risk": "A", "requires_approval": false, "spec_template": "petition_query.example.json"},
+      "evaluate": {"label": "信访评价（满意/基本满意/不满意）", "risk": "B", "requires_approval": false, "spec_template": "petition_evaluate.example.json"},
+      "review": {"label": "申请复查（30日内）", "risk": "C", "requires_approval": true, "spec_template": "petition_review.example.json"},
+      "recheck": {"label": "申请复核（30日内）", "risk": "C", "requires_approval": true, "spec_template": "petition_recheck.example.json"},
+      "withdraw": {"label": "撤回信访件", "risk": "D", "requires_approval": true, "auto_forbidden": true, "reason": "不可逆法律处分，必须委托人本人操作或逐案书面授权"}
+    },
+    "court_online": {
+      "file_first_instance": {"label": "一审网上立案", "risk": "C", "requires_approval": true, "spec_template": "court_online_filing.example.json"},
+      "file_appeal": {"label": "上诉立案", "risk": "C", "requires_approval": true, "spec_template": "court_online_appeal.example.json"},
+      "file_execution": {"label": "执行立案", "risk": "C", "requires_approval": true, "spec_template": "court_online_execution.example.json"},
+      "file_preservation": {"label": "保全申请", "risk": "C", "requires_approval": true, "spec_template": "court_online_preservation.example.json"},
+      "query_cases": {"label": "我的案件/立案进度查询", "risk": "A", "requires_approval": false, "spec_template": "court_online_query.example.json"},
+      "sign_delivery": {"label": "电子送达签收/查阅", "risk": "C", "requires_approval": true, "spec_template": "court_online_sign.example.json"},
+      "supplement_material": {"label": "补正/补充材料", "risk": "C", "requires_approval": true, "spec_template": "court_online_supplement.example.json"},
+      "pay_fee": {"label": "交纳诉讼费", "risk": "D", "requires_approval": true, "auto_forbidden": true, "reason": "涉及资金支付，仅可由委托人本人在支付页完成"}
+    }
+  }
+}

@@ -1,0 +1,14 @@
+name = "legal-advisor-deadman-watchdog"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[vars]
+MAX_SILENCE_MIN = "45"
+REPEAT_ALERT_HOURS = "6"
+
+[[kv_namespaces]]
+binding = "WATCHDOG_KV"
+id = "<your-kv-namespace-id>"

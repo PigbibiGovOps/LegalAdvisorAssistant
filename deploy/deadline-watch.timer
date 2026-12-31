@@ -1,0 +1,10 @@
+[Unit]
+Description=Run twice-daily silent legal watch (09:00 & 17:30, quiet nights; urgent-only alerts)
+
+[Timer]
+OnCalendar=*-*-* 09:00:00 Asia/Shanghai
+OnCalendar=*-*-* 17:30:00 Asia/Shanghai
+Persistent=true
+
+[Install]
+WantedBy=timers.target

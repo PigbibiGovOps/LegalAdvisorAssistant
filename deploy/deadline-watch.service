@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily silent legal deadline & WoMail bounce/reply watcher
+After=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=900
+EnvironmentFile=%h/.config/legal-advisor/bot.env
+Environment=ADVISOR_AUTONOMOUS_MODE=1
+Environment=PATH=%h/legal-advisor/.venv/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/legal-advisor
+ExecStart=/usr/bin/env python3 %h/legal-advisor/scripts/deadline_watch.py --check-womail --check-sms --check-court --check-petition --check-12315 --check-ysqgk --check-leads

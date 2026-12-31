@@ -1,0 +1,9 @@
+[Unit]
+Description=Run once-daily evening (21:00) silent PushPlus SMS triage & legal advisor opinion
+
+[Timer]
+OnCalendar=*-*-* 21:00:00 Asia/Shanghai
+Persistent=false
+
+[Install]
+WantedBy=timers.target

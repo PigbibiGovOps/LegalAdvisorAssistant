@@ -1,0 +1,29 @@
+{
+  "portal_url": "https://<省级/市级网上信访入口>",
+  "channel": "petition_<省拼音>",
+  "display_name": "<省/市>网上信访",
+  "steps": [
+    {"action": "goto", "url": "https://<同主机入口页>", "post_wait_ms": 1200},
+    {"action": "wait", "selector": "<登录/同意/下一步按钮>", "timeout_ms": 20000},
+    {"action": "fill", "selector": "<标题输入框>", "value": "<标题>"},
+    {"action": "fill", "selector": "<正文输入框>", "value": "<正文>"},
+    {"action": "upload", "selector": "input[type=file]", "files": ["<附件绝对路径>"]}
+  ],
+  "captcha": {
+    "image_selectors": ["<图形码 img/canvas>"],
+    "input_selector": "<图形码输入框>",
+    "refresh_selector": "<刷新按钮或图片本身>",
+    "confirm_selector": "<弹窗确定按钮，可选>",
+    "kind": "alnum",
+    "min_length": 4,
+    "max_length": 4,
+    "max_attempts": 2
+  },
+  "submit": {"submit_button_selector": "<提交按钮>"},
+  "sms_submit": {
+    "send_button_selector": "<获取验证码>",
+    "code_input_selector": "<短信码输入框>",
+    "submit_button_selector": "<提交按钮>",
+    "sms_preset": "<渠道预设名>"
+  }
+}

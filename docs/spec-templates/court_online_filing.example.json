@@ -1,0 +1,22 @@
+{
+  "portal_url": "https://zxfw.court.gov.cn/",
+  "channel": "court_online",
+  "display_name": "人民法院在线服务·网上立案",
+  "steps": [
+    {"action": "wait", "selector": "<我要立案入口>", "timeout_ms": 20000},
+    {"action": "click", "selector": "<我要立案入口>"},
+    {"action": "select", "selector": "<法院/案由下拉>", "label": "<法院名称>"},
+    {"action": "fill", "selector": "<标的金额/当事人字段>", "value": "<值>"},
+    {"action": "upload", "selector": "input[type=file]", "files": ["<起诉状.pdf>", "<证据合订本.pdf>", "<身份证明.pdf>"]}
+  ],
+  "captcha": {
+    "image_selectors": ["<图形码 img/canvas>"],
+    "input_selector": "<图形码输入框>",
+    "kind": "alnum",
+    "min_length": 4,
+    "max_length": 4,
+    "max_attempts": 2
+  },
+  "submit": {"submit_button_selector": "<提交立案按钮>"},
+  "receipt_keywords": ["提交成功", "受理编号", "立案编号", "申请编号"]
+}

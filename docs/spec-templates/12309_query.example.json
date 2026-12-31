@@ -1,0 +1,31 @@
+{
+  "_comment": "12309/query_progress: 案件程序性信息/办理进度查询。用 Playwright MCP 实际打开页面后填写选择器；坐标/易变 CSS 不要用。",
+  "portal_url": "https://<平台入口>",
+  "channel": "12309",
+  "display_name": "案件程序性信息/办理进度查询",
+  "steps": [
+    {
+      "action": "goto",
+      "url": "https://<入口页>",
+      "post_wait_ms": 1200
+    },
+    {
+      "action": "wait",
+      "selector": "<目标菜单/表单入口>",
+      "timeout_ms": 20000
+    },
+    {
+      "action": "click",
+      "selector": "<目标菜单/表单入口>"
+    },
+    {
+      "action": "fill",
+      "selector": "<查询条件输入框>",
+      "value": "<查询码/案号>"
+    },
+    {
+      "action": "click",
+      "selector": "<查询按钮>"
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "description": "Owner-authorized deterministic portal interaction preferences for post-submit modals and draft reuse.",
+  "global_safe_ack_modals": [
+    {
+      "name": "generic_notice_ack",
+      "match_any": ["温馨提示", "操作提示", "系统提示", "阅读须知"],
+      "click_texts": ["我知道了", "已知晓", "继续", "确定"],
+      "forbid_if_contains": ["缴费", "支付", "付款", "撤诉", "签收", "放弃", "删除", "注销", "作废"]
+    }
+  ],
+  "channels": {
+    "court_online": {
+      "reuse_existing_draft": true,
+      "cleanup_duplicate_drafts_hint": true,
+      "mediation_choice": "agree",
+      "post_submit_modals": [
+        {
+          "name": "court_pre_litigation_mediation",
+          "match_any": ["是否同意先行调解", "网上立案环节先行调解告知内容", "先行调解告知"],
+          "click_texts": ["同意进行先行调解"],
+          "forbid_if_contains": ["缴费", "支付", "撤诉", "签收"]
+        },
+        {
+          "name": "court_service_address_prompt",
+          "match_any": ["未发送送达地址确认书", "请立即制作并发送"],
+          "click_texts": ["OK", "确定", "我知道了"],
+          "forbid_if_contains": ["缴费", "支付", "撤诉", "签收"]
+        }
+      ]
+    }
+  }
+}

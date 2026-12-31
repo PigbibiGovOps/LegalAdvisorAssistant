@@ -1,0 +1,10 @@
+[Unit]
+Description=Run local legal-advisor-bot watchdog every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Unit=legal-advisor-watchdog.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,123 @@
+{
+  "code": 200,
+  "rows": [
+    {
+      "bbbs": "v0-0",
+      "title": "中华人民共和国<em class='highlight'>劳动</em><em class='highlight'>合同法</em>",
+      "gbrq": "2012-12-28",
+      "sxrq": "2013-07-01",
+      "sxx": 3
+    },
+    {
+      "bbbs": "v0-1",
+      "title": "中华人民共和国<em class='highlight'>合同法</em>",
+      "gbrq": "1999-03-15",
+      "sxrq": "1999-10-01",
+      "sxx": 1
+    },
+    {
+      "bbbs": "v0-2",
+      "title": "中华人民共和国<em class='highlight'>劳动</em><em class='highlight'>合同法</em>实施条例",
+      "gbrq": "2008-09-18",
+      "sxrq": null,
+      "sxx": 3
+    },
+    {
+      "bbbs": "v1-0",
+      "title": "<em class='highlight'>中华人民共和国</em><em class='highlight'>行政</em><em class='highlight'>复议法</em>",
+      "gbrq": "2023-09-01",
+      "sxrq": "2024-01-01",
+      "sxx": 3
+    },
+    {
+      "bbbs": "v1-1",
+      "title": "<em class='highlight'>中华人民共和国</em><em class='highlight'>行政</em><em class='highlight'>复议法</em>",
+      "gbrq": "2017-09-01",
+      "sxrq": "2018-01-01",
+      "sxx": 2
+    },
+    {
+      "bbbs": "v1-2",
+      "title": "<em class='highlight'>中华人民共和国</em><em class='highlight'>行政</em><em class='highlight'>复议法</em>实施条例",
+      "gbrq": "2026-04-29",
+      "sxrq": "2026-07-01",
+      "sxx": 3
+    },
+    {
+      "bbbs": "v1-3",
+      "title": "<em class='highlight'>中华人民共和国</em><em class='highlight'>行政</em><em class='highlight'>复议法</em>实施条例",
+      "gbrq": "2007-05-29",
+      "sxrq": null,
+      "sxx": 2
+    },
+    {
+      "bbbs": "v4-0",
+      "title": "<em class='highlight'>最高人民法院</em><em class='highlight'>关于</em><em class='highlight'>适用</em>《<em class='highlight'>中华人民共和国</em><em class='highlight'>民事诉讼法</em>》<em class='highlight'>的</em><em class='highlight'>解释</em>",
+      "gbrq": "2022-04-01",
+      "sxrq": "2022-04-10",
+      "sxx": 3
+    },
+    {
+      "bbbs": "v4-1",
+      "title": "<em class='highlight'>最高人民法院</em><em class='highlight'>关于</em><em class='highlight'>适用</em>《<em class='highlight'>中华人民共和国</em><em class='highlight'>民事诉讼法</em>》<em class='highlight'>的</em><em class='highlight'>解释</em>",
+      "gbrq": "2020-12-29",
+      "sxrq": "2021-01-01",
+      "sxx": 2
+    },
+    {
+      "bbbs": "v5-0",
+      "title": "矿产资源<em class='highlight'>监督管理</em><em class='highlight'>暂行办法</em>",
+      "gbrq": "1987-04-28",
+      "sxrq": null,
+      "sxx": 1
+    },
+    {
+      "bbbs": "v5-1",
+      "title": "<em class='highlight'>市场</em><em class='highlight'>监督管理</em>所条例",
+      "gbrq": "2026-09-06",
+      "sxrq": "2026-11-01",
+      "sxx": 3
+    },
+    {
+      "bbbs": "v6-0",
+      "title": "<em class='highlight'>广东省</em><em class='highlight'>信访</em><em class='highlight'>条例</em>",
+      "gbrq": "2014-03-27",
+      "sxrq": null,
+      "sxx": 1
+    },
+    {
+      "bbbs": "v6-2",
+      "title": "北京市<em class='highlight'>信访</em><em class='highlight'>条例</em>",
+      "gbrq": null,
+      "sxrq": null,
+      "sxx": 3
+    }
+  ],
+  "texts": {
+    "v0-0": [
+      "第一条　为了完善劳动合同制度，明确劳动合同双方当事人的权利和义务，保护劳动者的合法权益，构建和发展和谐稳定的劳动关系，制定本法。",
+      "第三十八条　用人单位有下列情形之一的，劳动者可以解除劳动合同：",
+      "（一）未按照劳动合同约定提供劳动保护或者劳动条件的；",
+      "（二）未及时足额支付劳动报酬的；",
+      "（三）未依法为劳动者缴纳社会保险费的；",
+      "（四）用人单位的规章制度违反法律、法规的规定，损害劳动者权益的；",
+      "（五）因本法第二十六条第一款规定的情形致使劳动合同无效的；",
+      "（六）法律、行政法规规定劳动者可以解除劳动合同的其他情形。",
+      "用人单位以暴力、威胁或者非法限制人身自由的手段强迫劳动者劳动的，或者用人单位违章指挥、强令冒险作业危及劳动者人身安全的，劳动者可以立即解除劳动合同，不需事先告知用人单位。",
+      "第四十六条　有下列情形之一的，用人单位应当向劳动者支付经济补偿：",
+      "（一）劳动者依照本法第三十八条规定解除劳动合同的；",
+      "（二）用人单位依照本法第三十六条规定向劳动者提出解除劳动合同并与劳动者协商一致解除劳动合同的；",
+      "（三）用人单位依照本法第四十条规定解除劳动合同的；",
+      "（四）用人单位依照本法第四十一条第一款规定解除劳动合同的；",
+      "（五）除用人单位维持或者提高劳动合同约定条件续订劳动合同，劳动者不同意续订的情形外，依照本法第四十四条第一项规定终止固定期限劳动合同的；",
+      "（六）依照本法第四十四条第四项、第五项规定终止劳动合同的；",
+      "（七）法律、行政法规规定的其他情形。"
+    ],
+    "v1-0": [
+      "第一条　为了防止和纠正违法的或者不当的行政行为，保护公民、法人和其他组织的合法权益，监督和保障行政机关依法行使职权，发挥行政复议化解行政争议的主渠道作用，推进法治政府建设，根据宪法，制定本法。"
+    ],
+    "v4-0": [
+      "第一百二十条　证人拒绝签署保证书的，不得作证，并自行承担相关费用。"
+    ]
+  }
+}

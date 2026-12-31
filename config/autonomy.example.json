@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "enabled": false,
+  "trial_until": "",
+  "channels": ["womail", "12315", "petition", "hotline12345", "gd_ysqgk", "web_portal", "petition_national"],
+  "actions": [
+    "routine_inquiry",
+    "document_request",
+    "blank_closure_inquiry",
+    "admin_supervision_email",
+    "info_disclosure_request",
+    "deflection_rebuttal_email",
+    "procedural_supplement",
+    "samr_12315_report",
+    "hotline_12345_complaint"
+  ],
+  "allowed_recipient_domains": ["gov.cn"],
+  "require_prior_recipient": true,
+  "max_per_day": 0,
+  "allow_attachments": false,
+  "allow_cc_bcc": false,
+  "allow_case_verified_mailboxes": false,
+  "allow_brokered_tier2": false
+}

@@ -1,0 +1,11 @@
+[Unit]
+Description=Local offline-resilient watchdog & self-healer for legal-advisor-bot
+After=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=300
+EnvironmentFile=%h/.config/legal-advisor/bot.env
+Environment=PATH=%h/legal-advisor/.venv/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/legal-advisor
+ExecStart=/usr/bin/env python3 %h/legal-advisor/scripts/watchdog_check.py --service legal-advisor-bot.service --heartbeat-file %h/.config/legal-advisor/heartbeat --heartbeat-max-age-min 5 --bridge-state-file %h/.config/legal-advisor/bridge_state.json --in-flight-max-age-min 50 --dropbox-marker %h/.config/legal-advisor/dropbox_last_sync --dropbox-max-age-min 90 --watch-oneshot-units deadline-watch.service,sms-daily-advisor.service,dropbox-restore-check.service --check-agy-auth --check-host

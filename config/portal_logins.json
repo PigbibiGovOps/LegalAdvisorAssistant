@@ -1,0 +1,292 @@
+{
+  "version": 1,
+  "sites": {
+    "12309": {
+      "display_name": "12309 中国检察网",
+      "login_url": "https://www.12309.gov.cn/grzx/login",
+      "modes": [
+        "password",
+        "sms",
+        "qr"
+      ],
+      "account_link_text": "使用账号/身份证号由此登录",
+      "qr_tab_text": "扫码登录",
+      "account_selector": "input[placeholder*='账号'], input[placeholder*='手机号']",
+      "password_selector": "input[type='password']",
+      "graphic_code_selector": "input[placeholder='验证码']",
+      "sms_code_selector": "input[placeholder*='短信验证码']",
+      "get_code_text": "获取验证码",
+      "login_text": "登录",
+      "success_text": "退出登录",
+      "sms_preset": "12309-sms",
+      "user_env": [
+        "P12309_USER",
+        "12309_USER"
+      ],
+      "pwd_env": [
+        "P12309_PWD",
+        "12309_PWD"
+      ],
+      "phone_env": [
+        "P12309_PHONE",
+        "PETITION_USER"
+      ],
+      "notes": "默认手机号+图形码+短信；password 走“使用账号/身份证号由此登录”；qr 发二维码到 Telegram 由委托人扫。"
+    },
+    "court_online": {
+      "display_name": "人民法院在线服务",
+      "login_url": "https://zxfw.court.gov.cn/zxfw/#/pagesGrxx/pc/login/index",
+      "modes": [
+        "password",
+        "qr"
+      ],
+      "qr_tab_text": "扫码登录",
+      "account_link_text": "密码登录",
+      "account_selector": "input[placeholder*='手机号']",
+      "password_selector": "input[type='password']",
+      "graphic_code_selector": "input[placeholder*='验证码']",
+      "login_text": "登录",
+      "success_text": "退出登录",
+      "user_env": [
+        "COURT_ONLINE_USER"
+      ],
+      "pwd_env": [
+        "COURT_ONLINE_PWD"
+      ],
+      "notes": "默认人机协同：先账密登录（图形码默认发人工回码，仅在用户显式开启 opt-in 识码时辅助填写），失败后再回落扫码登录。"
+    }
+  },
+  "credential_sites": {
+    "12309": {
+      "origins": [
+        "https://www.12309.gov.cn",
+        "https://*.12309.gov.cn"
+      ]
+    },
+    "court_online": {
+      "origins": [
+        "https://zxfw.court.gov.cn",
+        "https://*.court.gov.cn"
+      ]
+    },
+    "12315": {
+      "origins": [
+        "https://www.12315.cn",
+        "https://*.12315.cn"
+      ],
+      "user_env": [
+        "P12315_USER"
+      ],
+      "pwd_env": [
+        "P12315_PWD"
+      ]
+    },
+    "womail": {
+      "origins": [
+        "https://mail.wo.cn",
+        "https://*.wo.cn"
+      ],
+      "user_env": [
+        "WOMAIL_USER",
+        "WOMAIL_SMTP_USER",
+        "WOMAIL_PHONE"
+      ],
+      "pwd_env": [
+        "WOMAIL_PWD"
+      ],
+      "phone_env": [
+        "WOMAIL_PHONE",
+        "WOMAIL_USER"
+      ]
+    },
+    "gd_ysqgk": {
+      "origins": [
+        "https://ysqgk.gd.gov.cn",
+        "https://*.gd.gov.cn"
+      ],
+      "phone_env": [
+        "GD_YSQGK_PHONE",
+        "WOMAIL_PHONE",
+        "PETITION_USER",
+        "GD_SSO_USER"
+      ]
+    },
+    "hotline12345": {
+      "origins": [
+        "https://gz12345.gz.gov.cn",
+        "https://ysx.gdzwfw.gov.cn",
+        "https://tyrz.gd.gov.cn",
+        "https://*.gd.gov.cn"
+      ],
+      "credentials": "gd_sso"
+    },
+    "sz_medicare": {
+      "origins": [
+        "https://sipub.sz.gov.cn",
+        "https://tyrz.gd.gov.cn",
+        "https://*.gd.gov.cn"
+      ],
+      "credentials": "gd_sso"
+    },
+    "petition_guangdong": {
+      "origins": [
+        "https://ts.gdwsxf.gd.gov.cn",
+        "https://tyrz.gd.gov.cn",
+        "https://*.gd.gov.cn"
+      ],
+      "credentials": "gd_sso"
+    },
+    "petition_shenzhen": {
+      "origins": [
+        "https://zhxf.sz.gov.cn",
+        "https://tyrz.gd.gov.cn",
+        "https://*.gd.gov.cn"
+      ],
+      "fill_origins": [
+        "https://zhxf.sz.gov.cn",
+        "https://tyrz.gd.gov.cn"
+      ],
+      "credentials": "gd_sso",
+      "user_env": [
+        "GD_SSO_USER",
+        "PETITION_USER"
+      ],
+      "pwd_env": [
+        "GD_SSO_PWD",
+        "PETITION_PWD"
+      ],
+      "phone_env": [
+        "GD_SSO_USER",
+        "PETITION_USER"
+      ]
+    },
+    "petition_national": {
+      "origins": [
+        "https://wsxf.gjxfj.gov.cn",
+        "https://*.gjxfj.gov.cn"
+      ],
+      "user_env": [
+        "PETITION_USER"
+      ],
+      "pwd_env": [
+        "PETITION_PWD"
+      ],
+      "phone_env": [
+        "PETITION_USER"
+      ]
+    },
+    "petition_chengdu": {
+      "origins": [
+        "https://xinfang.chengdu.gov.cn",
+        "https://*.chengdu.gov.cn"
+      ],
+      "phone_env": [
+        "PETITION_USER"
+      ]
+    },
+    "petition": {
+      "origins": [
+        "https://ts.gdwsxf.gd.gov.cn",
+        "https://zhxf.sz.gov.cn",
+        "https://tyrz.gd.gov.cn",
+        "https://*.gd.gov.cn"
+      ],
+      "credentials": "gd_sso"
+    },
+    "hotline12345_guangzhou": {
+      "origins": [
+        "https://gz12345.gz.gov.cn",
+        "https://tyrz.gd.gov.cn",
+        "https://*.gd.gov.cn"
+      ],
+      "credentials": "gd_sso"
+    },
+    "hotline12345_guangdong": {
+      "origins": [
+        "https://ysx.gdzwfw.gov.cn",
+        "https://tyrz.gd.gov.cn",
+        "https://*.gd.gov.cn"
+      ],
+      "credentials": "gd_sso"
+    },
+    "gdla_bar": {
+      "origins": [
+        "https://tszx.lawyermine.org.cn"
+      ]
+    },
+    "12389": {
+      "origins": [
+        "https://12389.mps.gov.cn"
+      ]
+    }
+  },
+  "credential_sets": {
+    "gd_sso": {
+      "fill_origins": [
+        "https://tyrz.gd.gov.cn"
+      ],
+      "user_env": [
+        "GD_SSO_USER",
+        "PETITION_USER"
+      ],
+      "pwd_env": [
+        "GD_SSO_PWD",
+        "PETITION_PWD"
+      ],
+      "phone_env": [
+        "GD_SSO_USER",
+        "PETITION_USER"
+      ]
+    }
+  },
+  "known_hosts": {
+    "xzfy.moj.gov.cn": {
+      "name": "全国行政复议服务平台",
+      "keywords": [
+        "行政复议",
+        "司法部"
+      ]
+    },
+    "zhxf.sz.gov.cn": {
+      "name": "深圳市智慧信访平台",
+      "keywords": [
+        "深圳信访",
+        "智慧信访"
+      ]
+    },
+    "ysqgk.gd.gov.cn": {
+      "name": "广东省政府信息公开申请平台",
+      "keywords": [
+        "信息公开",
+        "广东政务"
+      ]
+    }
+  },
+  "owner_phone_env": [
+    "WOMAIL_PHONE",
+    "GD_YSQGK_PHONE",
+    "P12309_PHONE",
+    "PETITION_USER",
+    "GD_SSO_USER",
+    "COURT_ONLINE_USER",
+    "P12315_USER",
+    "WOMAIL_USER",
+    "P12309_USER"
+  ],
+  "account_names": {
+    "gd_ysqgk": "广东政府信息公开",
+    "petition_chengdu": "成都信访",
+    "gdla_bar": "广东省律师协会",
+    "12389": "公安机关举报平台",
+    "womail": "沃邮箱",
+    "12315": "全国12315平台",
+    "petition": "广东信访",
+    "petition_guangdong": "广东信访",
+    "petition_national": "国家信访",
+    "petition_shenzhen": "深圳信访",
+    "hotline12345": "广东政务服务",
+    "sz_medicare": "深圳医保",
+    "hotline12345_guangzhou": "广州热线",
+    "hotline12345_guangdong": "广东热线"
+  }
+}

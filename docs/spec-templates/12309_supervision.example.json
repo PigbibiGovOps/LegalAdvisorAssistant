@@ -1,0 +1,16 @@
+{
+  "portal_url": "https://www.12309.gov.cn/",
+  "channel": "12309",
+  "display_name": "12309 中国检察网·行政检察监督",
+  "steps": [
+    {"action": "goto", "url": "https://www.12309.gov.cn/", "post_wait_ms": 1500},
+    {"action": "wait", "selector": "<控告申诉/民事行政检察监督入口>", "timeout_ms": 20000},
+    {"action": "click", "selector": "<控告申诉入口>"},
+    {"action": "select", "selector": "<受理检察院下拉>", "label": "<受理人民检察院>"},
+    {"action": "fill", "selector": "<标题输入框>", "value": "<标题>"},
+    {"action": "fill", "selector": "<正文输入框>", "value": "<540字简介>"},
+    {"action": "upload", "selector": "input[type=file]", "files": ["<申请书.pdf>", "<证据目录.pdf>", "<合订本.pdf>", "<身份证明.pdf>"]}
+  ],
+  "submit": {"submit_button_selector": "<提交按钮>"},
+  "receipt_keywords": ["提交成功", "申请编号", "查询码"]
+}

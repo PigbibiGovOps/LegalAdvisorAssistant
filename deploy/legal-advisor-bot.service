@@ -1,0 +1,18 @@
+[Unit]
+Description=Personal Legal Advisor Telegram <-> Antigravity CLI (agy) Bridge
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/legal-advisor/bot.env
+Environment=PATH=%h/legal-advisor/.venv/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/legal-advisor
+ExecStart=/usr/bin/env python3 %h/legal-advisor/scripts/telegram_agy_bridge.py
+Restart=always
+RestartSec=5
+MemoryHigh=1500M
+MemoryMax=2200M
+
+[Install]
+WantedBy=default.target

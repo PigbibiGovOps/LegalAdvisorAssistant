@@ -1,0 +1,493 @@
+{
+  "version": 1,
+  "description": "Declarative channel constraints, track policies, and verified dead endpoints for LegalAdvisorAssistant.",
+  "captcha_solver": {
+    "enabled": false,
+    "backends": [
+      "aiservice",
+      "gemini",
+      "rapidocr",
+      "tesseract"
+    ],
+    "max_auto_attempts": 2,
+    "timeout_seconds": 30
+  },
+  "slider_solver": {
+    "enabled": false,
+    "max_attempts": 3,
+    "timeout_seconds": 30
+  },
+  "sms_relay": {
+    "silent_intercept": false
+  },
+  "dead_endpoints": {},
+  "tracks": {
+    "judicial": {
+      "label": "司法维权轨（诉讼/复议/仲裁/法援）",
+      "silent_litigation_default": false,
+      "require_written_clause_default": false,
+      "forbid_agent_opinion_phrase": true,
+      "forbid_internal_lawyer_notes": true,
+      "requires_call_brief_card": false
+    },
+    "regulatory": {
+      "label": "行政查处与行业监管轨（12315/市监/医保/网信/行业主管）",
+      "silent_litigation_default": false,
+      "require_written_clause_default": false,
+      "forbid_agent_opinion_phrase": true,
+      "forbid_internal_lawyer_notes": true,
+      "requires_call_brief_card": false
+    },
+    "supervision": {
+      "label": "行政监督与非诉协调轨（督察/纪检/政务公开/热线/信访）",
+      "silent_litigation_default": true,
+      "require_written_clause_default": false,
+      "forbid_agent_opinion_phrase": true,
+      "forbid_internal_lawyer_notes": true,
+      "requires_call_brief_card": false
+    },
+    "negotiation": {
+      "label": "非诉协商与合规施压轨（发函/企业合规/ESG/调解）",
+      "silent_litigation_default": false,
+      "require_written_clause_default": false,
+      "forbid_agent_opinion_phrase": true,
+      "forbid_internal_lawyer_notes": true,
+      "requires_call_brief_card": false
+    }
+  },
+  "channels": {
+    "email": {
+      "display_name": "官方/合规电子邮箱",
+      "adapter": "womail",
+      "default_track": "supervision",
+      "max_total_bytes": 1625292,
+      "max_single_evidence_bytes": 942080,
+      "pack_mode": "email",
+      "pack_target_kb": 880,
+      "requires_approval": true,
+      "requires_call_brief_card": false
+    },
+    "womail": {
+      "display_name": "沃邮箱",
+      "adapter": "womail",
+      "default_track": "supervision",
+      "portal_url": "https://mail.wo.cn/",
+      "max_total_bytes": 1625292,
+      "max_single_evidence_bytes": 942080,
+      "pack_mode": "email",
+      "pack_target_kb": 880,
+      "requires_approval": true,
+      "requires_call_brief_card": false
+    },
+    "gd_ysqgk": {
+      "display_name": "广东省政府信息公开依申请系统",
+      "adapter": "gd_ysqgk",
+      "default_track": "supervision",
+      "portal_url": "https://ysqgk.gd.gov.cn/",
+      "allowed_extensions": [
+        ".pdf",
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".doc",
+        ".docx"
+      ],
+      "max_attachments": 5,
+      "max_single_file_bytes": 10485760,
+      "requires_approval": true,
+      "requires_call_brief_card": false
+    },
+    "hotline12345": {
+      "display_name": "12345 政务服务便民热线（临时个案）",
+      "adapter": "hotline12345",
+      "default_track": "regulatory",
+      "portal_url": "https://gz12345.gz.gov.cn/",
+      "allowed_extensions": [
+        ".pdf",
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".docx"
+      ],
+      "max_attachments": 5,
+      "max_single_file_bytes": 10485760,
+      "max_body_chars": 2000,
+      "requires_approval": true,
+      "requires_call_brief_card": false
+    },
+    "web_portal": {
+      "display_name": "通用政务/办事网办平台（任意 .gov.cn 等未单独建档站点）",
+      "default_track": "regulatory",
+      "allowed_extensions": [
+        ".pdf",
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".doc",
+        ".docx"
+      ],
+      "max_attachments": 10,
+      "max_single_file_bytes": 10485760,
+      "max_total_bytes": 20971520,
+      "requires_approval": true,
+      "requires_call_brief_card": false
+    },
+    "gdla_bar": {
+      "display_name": "广东省律师协会投诉受理查处中心（直转各市律协）",
+      "adapter": "gdla_bar",
+      "default_track": "regulatory",
+      "portal_url": "https://tszx.lawyermine.org.cn/gdla/",
+      "allowed_extensions": [
+        ".pdf",
+        ".doc",
+        ".docx",
+        ".zip",
+        ".rar",
+        ".jpg",
+        ".jpeg",
+        ".png"
+      ],
+      "max_single_file_bytes": 10485760,
+      "max_total_bytes": 31457280,
+      "max_body_chars": 2000,
+      "requires_approval": true,
+      "requires_call_brief_card": false
+    },
+    "court_online": {
+      "display_name": "人民法院在线服务",
+      "adapter": "court_online",
+      "default_track": "judicial",
+      "portal_url": "https://zxfw.court.gov.cn/",
+      "allowed_extensions": [
+        ".pdf",
+        ".jpg",
+        ".jpeg",
+        ".png"
+      ],
+      "max_single_file_bytes": 20971520,
+      "max_total_bytes": 52428800,
+      "forbid_agent_opinion_phrase": true,
+      "forbid_internal_lawyer_notes": true,
+      "forbid_underscore_or_digit_prefix": true,
+      "pack_mode": "court_online",
+      "requires_approval": true,
+      "requires_call_brief_card": false
+    },
+    "judicial": {
+      "display_name": "通用司法/复议/法援线上提交",
+      "adapter": "manual_or_court",
+      "default_track": "judicial",
+      "allowed_extensions": [
+        ".pdf",
+        ".docx",
+        ".jpg",
+        ".jpeg",
+        ".png"
+      ],
+      "max_single_file_bytes": 20971520,
+      "max_total_bytes": 52428800,
+      "forbid_agent_opinion_phrase": true,
+      "forbid_internal_lawyer_notes": true,
+      "forbid_underscore_or_digit_prefix": true,
+      "pack_mode": "print",
+      "requires_approval": true,
+      "requires_call_brief_card": false
+    },
+    "12388": {
+      "display_name": "纪检监察 12388 举报平台",
+      "adapter": "generic_web",
+      "submission_mode": "prefill_submit_sms",
+      "default_track": "supervision",
+      "allowed_extensions": [
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".gif",
+        ".bmp",
+        ".tiff",
+        ".svg"
+      ],
+      "max_attachments": 4,
+      "max_single_file_bytes": 460800,
+      "max_total_bytes": 1048576,
+      "max_body_chars": 1000,
+      "pack_mode": "12388",
+      "pack_target_kb": 950,
+      "requires_approval": true,
+      "requires_call_brief_card": false
+    },
+    "12389": {
+      "display_name": "公安部 12389 警务督察平台",
+      "adapter": "generic_web",
+      "submission_mode": "prefill_submit_sms",
+      "default_track": "supervision",
+      "portal_url": "https://12389.mps.gov.cn/",
+      "max_attachments": 0,
+      "max_body_chars": 1500,
+      "requires_approval": true,
+      "requires_call_brief_card": false
+    },
+    "petition": {
+      "display_name": "通用网上信访平台（按级别地域直达·稀缺配额）",
+      "adapter": "petition",
+      "default_track": "supervision",
+      "max_filename_stem_chars": 19,
+      "forbid_underscore_or_digit_prefix": true,
+      "max_body_chars": 2000,
+      "requires_approval": true,
+      "requires_call_brief_card": false
+    },
+    "12315": {
+      "display_name": "全国 12315 平台（投诉/举报）",
+      "adapter": "12315",
+      "default_track": "regulatory",
+      "portal_url": "https://www.12315.cn/",
+      "allowed_extensions": [
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".pdf",
+        ".doc",
+        ".docx"
+      ],
+      "max_attachments": 5,
+      "max_single_file_bytes": 10485760,
+      "max_total_bytes": 20971520,
+      "max_body_chars": 1000,
+      "requires_approval": true,
+      "requires_call_brief_card": false
+    },
+    "regulatory": {
+      "display_name": "行业监管与 12315 投诉平台",
+      "adapter": "generic_web",
+      "submission_mode": "prefill_submit_sms",
+      "default_track": "regulatory",
+      "max_total_bytes": 10485760,
+      "requires_approval": true,
+      "requires_call_brief_card": false
+    },
+    "print": {
+      "display_name": "按需线下打印与 EMS 合订本",
+      "adapter": "local_print",
+      "default_track": "judicial",
+      "pack_mode": "print",
+      "requires_approval": false,
+      "requires_call_brief_card": false
+    },
+    "12309": {
+      "display_name": "检察院 12309 网上信访/控告申诉（再审·检察监督）",
+      "adapter": "generic_web",
+      "submission_mode": "prefill_submit_sms",
+      "pack_mode": "12309",
+      "default_track": "supervision",
+      "portal_url": "https://www.12309.gov.cn/",
+      "max_attachments": 5,
+      "max_single_file_bytes": 5242880,
+      "max_total_bytes": 10485760,
+      "max_body_chars": 2000,
+      "requires_approval": true,
+      "requires_call_brief_card": false
+    }
+  },
+  "petition_portals": {
+    "guangdong": {
+      "level": "province",
+      "display_name": "广东省网上信访投诉平台（省级直达）",
+      "portal_url": "https://ts.gdwsxf.gd.gov.cn/web/index",
+      "session_group": "petition_guangdong",
+      "sms_preset": "guangdong-sso-auth",
+      "aliases": [
+        "广东",
+        "广东省",
+        "省信访",
+        "粤"
+      ]
+    },
+    "shenzhen": {
+      "level": "city",
+      "display_name": "深圳市智慧信访平台（市级直达）",
+      "portal_url": "https://zhxf.sz.gov.cn/",
+      "session_group": "petition_shenzhen",
+      "sms_preset": "guangdong-sso-auth",
+      "aliases": [
+        "深圳",
+        "深圳市",
+        "南山区",
+        "福田区",
+        "罗湖区",
+        "盐田区",
+        "宝安区",
+        "龙岗区",
+        "龙华区",
+        "坪山区",
+        "光明区",
+        "大鹏新区"
+      ]
+    },
+    "sichuan": {
+      "level": "province",
+      "display_name": "四川省网上信访大厅（省级直达）",
+      "portal_url": "http://scts.scwsxf.cn:7003/scweb/web/dsdh",
+      "session_group": "petition_sichuan",
+      "sms_preset": "petition-sms",
+      "aliases": [
+        "四川",
+        "四川省",
+        "川",
+        "成都",
+        "成都市"
+      ]
+    },
+    "chengdu": {
+      "level": "city",
+      "display_name": "成都市网上信访平台（免登录·短信直提）",
+      "portal_url": "https://xinfang.chengdu.gov.cn/",
+      "session_group": "petition_chengdu",
+      "submission_mode": "prefill_submit_sms",
+      "sms_preset": "petition-sms",
+      "aliases": []
+    },
+    "national": {
+      "level": "national",
+      "display_name": "国家信访局网上信访（国家级）",
+      "portal_url": "https://wsxf.gjxfj.gov.cn/",
+      "session_group": "petition_national",
+      "sms_preset": "petition-sms",
+      "aliases": [
+        "国家",
+        "国家信访局",
+        "全国",
+        "中央",
+        "部委"
+      ]
+    }
+  },
+  "gd_petition_cities": {
+    "gz": [
+      "广州",
+      "广州市"
+    ],
+    "zh": [
+      "珠海",
+      "珠海市"
+    ],
+    "st": [
+      "汕头",
+      "汕头市"
+    ],
+    "fs": [
+      "佛山",
+      "佛山市"
+    ],
+    "sg": [
+      "韶关",
+      "韶关市"
+    ],
+    "zj": [
+      "湛江",
+      "湛江市"
+    ],
+    "zq": [
+      "肇庆",
+      "肇庆市"
+    ],
+    "jm": [
+      "江门",
+      "江门市"
+    ],
+    "mm": [
+      "茂名",
+      "茂名市"
+    ],
+    "hz": [
+      "惠州",
+      "惠州市"
+    ],
+    "mz": [
+      "梅州",
+      "梅州市"
+    ],
+    "sw": [
+      "汕尾",
+      "汕尾市"
+    ],
+    "hy": [
+      "河源",
+      "河源市"
+    ],
+    "yj": [
+      "阳江",
+      "阳江市"
+    ],
+    "qy": [
+      "清远",
+      "清远市"
+    ],
+    "dg": [
+      "东莞",
+      "东莞市"
+    ],
+    "zs": [
+      "中山",
+      "中山市"
+    ],
+    "cz": [
+      "潮州",
+      "潮州市"
+    ],
+    "jy": [
+      "揭阳",
+      "揭阳市"
+    ],
+    "yf": [
+      "云浮",
+      "云浮市"
+    ]
+  },
+  "gd_petition_districts": {
+    "440103": [
+      "荔湾",
+      "荔湾区"
+    ],
+    "440104": [
+      "越秀",
+      "越秀区"
+    ],
+    "440105": [
+      "海珠",
+      "海珠区"
+    ],
+    "440106": [
+      "天河",
+      "天河区"
+    ],
+    "440111": [
+      "白云",
+      "白云区"
+    ],
+    "440112": [
+      "黄埔",
+      "黄埔区"
+    ],
+    "440113": [
+      "番禺",
+      "番禺区"
+    ],
+    "440114": [
+      "花都",
+      "花都区"
+    ],
+    "440115": [
+      "南沙",
+      "南沙区"
+    ],
+    "440117": [
+      "从化",
+      "从化区"
+    ],
+    "440118": [
+      "增城",
+      "增城区"
+    ]
+  }
+}
