@@ -6335,6 +6335,63 @@ def _run_tests_body(tmp: Path, check) -> None:
             f"rec={rec80} sync={sync80} open={open_ids80} reopened={reopened_2025} locks={lock_calls80}",
         )
 
+        # 81. Cross-year 90-day grace window keeps recent prior-year court cases active on New Year's Day
+        cs81 = cs80_mod.CaseStateStore(tmp / "cs_cross_year_81")
+        cs81.create(
+            case_id="court-2026-active",
+            title="示例法院 （2026）示0101行初9101号",
+            stage="awaiting_reply",
+            case_refs={"case_no": "（2026）示0101行初9101号", "source": "court_online"},
+        )
+        cs81.create(
+            case_id="court-2025-dormant",
+            title="示例法院 （2025）示0101行初1001号",
+            stage="awaiting_reply",
+            case_refs={"case_no": "（2025）示0101行初1001号", "source": "court_online"},
+        )
+        jan1_2027 = _dt.date(2027, 1, 1)
+        rec81_jan = dw.reconcile_stale_case_states(cs81, today=jan1_2027)
+        sync81_jan = dw.sync_unclosed_court_cases_to_case_state(
+            {
+                "cases": [
+                    {"case_no": "（2026）示0101民初8888号", "court": "示例法院", "title": "跨年新案无更新时间", "is_closed": False},
+                    {"case_no": "（2025）示0101民初7777号", "court": "示例法院", "title": "前年陈旧案不新建", "is_closed": False},
+                ],
+                "filings": [],
+            },
+            cs81,
+            today=jan1_2027,
+        )
+        kept_2026_jan = cs81.get("court-2026-active")["stage"] == "awaiting_reply"
+        closed_2025_jan = cs81.get("court-2025-dormant")["stage"] == "closed"
+
+        apr2_2027 = _dt.date(2027, 4, 2)
+        rec81_apr = dw.reconcile_stale_case_states(cs81, today=apr2_2027)
+        sync81_apr = dw.sync_unclosed_court_cases_to_case_state(
+            {
+                "cases": [
+                    {"case_no": "（2026）示0101民初6666号", "court": "示例法院", "title": "超宽限期沉睡案不新建", "is_closed": False},
+                    {"case_no": "（2026）示0101民初5555号", "court": "示例法院", "title": "超宽限期近期活跃仍入库", "is_closed": False, "updated_at": "2027-03-20"},
+                ],
+                "filings": [],
+            },
+            cs81,
+            today=apr2_2027,
+        )
+        closed_2026_apr = cs81.get("court-2026-active")["stage"] == "closed"
+        check(
+            "OPS-81 跨年90天宽限期内不误归档上年法院在办案，超宽限期仅归档沉睡旧案且保留近期活跃案",
+            rec81_jan["closed_court"] == 1
+            and kept_2026_jan
+            and closed_2025_jan
+            and sync81_jan["created"] == 1
+            and rec81_apr["closed_court"] == 2
+            and closed_2026_apr
+            and sync81_apr["created"] == 1,
+            f"jan=({rec81_jan}, {sync81_jan}, kept={kept_2026_jan}, c25={closed_2025_jan}) "
+            f"apr=({rec81_apr}, {sync81_apr}, c26={closed_2026_apr})",
+        )
+
 
 if __name__ == "__main__":
     run_tests()
