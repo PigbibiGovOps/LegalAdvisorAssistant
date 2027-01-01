@@ -220,7 +220,9 @@ def activate(budget, version, fallback=None):
     active_timers = timers(version)
     if active_timers:
         budget.ctl("enable", "--now", *active_timers)
-        budget.ctl("is-active", "--quiet", *active_timers)
+        states = budget.ctl("is-active", *active_timers).stdout.decode(errors="replace").splitlines()
+        if len(states) != len(active_timers) or any(s.strip() != "active" for s in states):
+            raise Failure("systemctl is-active")
     budget.ctl("is-active", "--quiet", BOT)
     return later
 

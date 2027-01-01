@@ -20,6 +20,7 @@ from approval_web_payload import goal_fields
 from submission_evidence import adapter_receipt, confirmed_execution, execution_receipt
 from approval_files import execution_record, file_scope, prepared_files
 import channel_login
+import login_feedback
 import ai_page_helper as aph
 from quick_login import Incomplete
 import approval_store as aps
@@ -77,10 +78,21 @@ class Hotline12345Adapter(BaseChannelAdapter):
 
     def check_session(self) -> dict[str, Any]:
         with self.sessions.open_persistent_context(self.session_key) as (_, page, _landing):
-            page.goto(self.portal_url, wait_until="domcontentloaded", timeout=30000)
+            resp = page.goto(self.portal_url, wait_until="domcontentloaded", timeout=30000)
             page.wait_for_timeout(1500)
-            status = "AUTH_OK" if self._is_logged_in_page(page) else "AUTH_REQUIRED"
-            return self.sessions.write_metadata(self.session_key, status=status, auth_method="persistent_profile",
+            if self._is_logged_in_page(page):
+                return self.sessions.write_metadata(self.session_key, status="AUTH_OK", auth_method="persistent_profile",
+                                                    note=self.display_name)
+            if login_feedback.page_site_down(page, resp):
+                return {
+                    "channel": self.session_key,
+                    "status": "SITE_DOWN",
+                    "reason": "site_down",
+                    "auth_method": "site_down",
+                    "note": f"{self.display_name}网站暂时打不开，稍后自动重试",
+                    "last_checked_at": int(time.time()),
+                }
+            return self.sessions.write_metadata(self.session_key, status="AUTH_REQUIRED", auth_method="persistent_profile",
                                                 note=self.display_name)
 
     def _is_logged_in_page(self, page: Any) -> bool:

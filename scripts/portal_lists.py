@@ -2,6 +2,7 @@
 import re
 from urllib.parse import urlsplit
 
+import login_feedback
 import private_trace as trace
 
 
@@ -45,6 +46,8 @@ def page_problem(page, response=None):
     issue = problem(getattr(response, "status", None), str(text))
     if issue:
         return issue
+    if login_feedback.page_site_down(page, response):
+        return "site_down"
     if re.search(r"/(?:login|signin)\b", str(page.url), re.I) or _password(page):
         return "signed_out"
 

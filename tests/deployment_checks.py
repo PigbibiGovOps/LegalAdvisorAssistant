@@ -31,6 +31,10 @@ case "$2" in
       echo '{}' > "$HOME/.config/legal-advisor/deadline_notify_state.json"
     fi ;;
   is-enabled) exit 1 ;;
+  is-active)
+    shift 2
+    [ "${1:-}" = "--quiet" ] && exit 0
+    for _u in "$@"; do echo active; done ;;
   daemon-reload)
     if [ -f "$HOME/interrupt" ] && [ -f "$HOME/.config/legal-advisor/deployment/unfinished.json" ]; then
       rm "$HOME/interrupt"
@@ -486,3 +490,20 @@ def timing(check):
             and write.call_args.args[1]["stamp"] == 42)
         guard.accept(budget, version, later)
         check("The late check is launched once and the update accepted", budget.run.call_count == 2 and disarm.called)
+        # Batched `systemctl is-active` returns exit 0 if ANY unit is active; verify ALL timers must be active.
+        t_version = dict(files=[guard.BRIDGE, "deploy/systemd/a.timer", "deploy/systemd/b.timer"])
+        t_budget = guard.Budget()
+        t_budget.run = Mock()
+        t_budget.ctl = Mock(return_value=subprocess.CompletedProcess(["systemctl"], 0, stdout=b"active\ninactive\n"))
+        partial_failed = False
+        try:
+            guard.activate(t_budget, t_version)
+        except guard.Failure as exc:
+            partial_failed = "is-active" in str(exc)
+        t_budget.ctl = Mock(return_value=subprocess.CompletedProcess(["systemctl"], 0, stdout=b"active\nactive\n"))
+        all_ok = True
+        try:
+            guard.activate(t_budget, t_version)
+        except guard.Failure:
+            all_ok = False
+        check("Batched timer activation requires every timer active, not just one", partial_failed and all_ok)

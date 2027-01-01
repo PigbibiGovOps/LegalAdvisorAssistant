@@ -23,6 +23,7 @@ from approval_files import execution_record, file_scope, prepared_files
 from submission_content import addresses, mail_fields
 from submission_evidence import mail_evidence, mail_verdict
 import channel_login
+import login_feedback
 import captcha_solver
 import login_forms
 from quick_login import Incomplete
@@ -120,6 +121,12 @@ class WoMailAdapter(BaseChannelAdapter):
                 meta["smtp_ok"] = True
                 meta["webmail_ok"] = False
                 return meta
+            if web_meta.get("status") == "SITE_DOWN":
+                return {
+                    **web_meta,
+                    "smtp_ok": True,
+                    "webmail_ok": False,
+                }
             meta = self.sessions.write_metadata(
                 self.channel_id,
                 status="AUTH_REQUIRED",
@@ -156,7 +163,7 @@ class WoMailAdapter(BaseChannelAdapter):
             try:
                 saved_url = self.sessions.restore_browser(ctx, self.channel_id)
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
-                page.goto(saved_url or self.portal_url, wait_until="domcontentloaded", timeout=30000)
+                resp = page.goto(saved_url or self.portal_url, wait_until="domcontentloaded", timeout=30000)
                 page.wait_for_timeout(2000)
                 logged_in = self._is_logged_in_page(page)
                 if logged_in:
@@ -164,6 +171,15 @@ class WoMailAdapter(BaseChannelAdapter):
                     return self.sessions.write_metadata(
                         self.channel_id, status="AUTH_OK", auth_method="webmail_profile", note="沃邮箱持久化网页会话有效"
                     )
+                if login_feedback.page_site_down(page, resp):
+                    return {
+                        "channel": self.channel_id,
+                        "status": "SITE_DOWN",
+                        "reason": "site_down",
+                        "auth_method": "site_down",
+                        "note": "沃邮箱网页暂时打不开，稍后自动重试",
+                        "last_checked_at": int(time.time()),
+                    }
 
                 # If SMS login is configured on the user's own silent PushPlus relay, note readiness without touching CAPTCHA
                 sms_ready = sr.is_sms_relay_configured()

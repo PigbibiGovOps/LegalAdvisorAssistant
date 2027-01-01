@@ -179,9 +179,13 @@ def site_down(title, body, fields=0, status=0):
 
 def page_site_down(page, response=None):
     try:
-        status = int(getattr(response, "status", 0) or 0)
-        fields = page.locator("input:visible").count()
-        return site_down(page.title(), page.inner_text("body", timeout=1500), fields, status)
+        raw_status = getattr(response, "status", 0)
+        status = raw_status if isinstance(raw_status, int) else 0
+        raw_fields = page.locator("input:visible").count()
+        fields = raw_fields if isinstance(raw_fields, int) else 0
+        title = page.title()
+        body = page.inner_text("body", timeout=1500)
+        return site_down(title if isinstance(title, str) else "", body if isinstance(body, str) else "", fields, status)
     except Exception:
         return False
 

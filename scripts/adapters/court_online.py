@@ -52,6 +52,7 @@ def _is_past_hearing(hearing_raw: str, now_dt: dt.datetime) -> bool:
 from submission_evidence import adapter_receipt, checked_execution, confirmed_execution, execution_receipt
 from approval_files import execution_record, file_scope, prepared_files
 import channel_login
+import login_feedback
 import private_trace as trace
 import approval_store as aps
 import session_manager as sm
@@ -424,9 +425,21 @@ class CourtOnlineAdapter(BaseChannelAdapter):
 
                 ctx.on("response", collector.observe)
                 ctx.on("response", _capture_auth)
-                page.goto(self.portal_url, wait_until="domcontentloaded", timeout=30000)
+                resp = page.goto(self.portal_url, wait_until="domcontentloaded", timeout=30000)
                 page.wait_for_timeout(3500)
                 if not self._is_logged_in_page(page):
+                    if login_feedback.page_site_down(page, resp):
+                        return {
+                            "ok": False,
+                            "status": "SITE_DOWN",
+                            "reason": "site_down",
+                            "channel": self.channel_id,
+                            "detail": "人民法院在线服务网站暂时打不开，稍后自动重试",
+                            "filings": [],
+                            "cases": [],
+                            "deliveries": [],
+                            "notices": [],
+                        }
                     self.sessions.write_metadata(
                         self.channel_id,
                         status="AUTH_REQUIRED",
@@ -2047,7 +2060,7 @@ class CourtOnlineAdapter(BaseChannelAdapter):
                 except Exception:
                     pass
 
-                page.goto(self.portal_url, wait_until="domcontentloaded", timeout=30000)
+                resp = page.goto(self.portal_url, wait_until="domcontentloaded", timeout=30000)
                 page.wait_for_timeout(2500)
                 logged_in = self._verify_live_session(page, auth_state)
                 if logged_in:
@@ -2061,6 +2074,15 @@ class CourtOnlineAdapter(BaseChannelAdapter):
                         auth_method="persistent_profile",
                         note="人民法院在线服务持久化会话有效",
                     )
+                if login_feedback.page_site_down(page, resp):
+                    return {
+                        "channel": self.channel_id,
+                        "status": "SITE_DOWN",
+                        "reason": "site_down",
+                        "auth_method": "site_down",
+                        "note": "人民法院在线服务网站暂时打不开，稍后自动重试",
+                        "last_checked_at": int(time.time()),
+                    }
                 qr_shot = self.sessions.artifact_path(self.channel_id, "qr_login")
                 page.screenshot(path=str(qr_shot), full_page=False)
                 meta = self.sessions.write_metadata(
