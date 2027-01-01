@@ -762,7 +762,7 @@ def start_webhook_server(
 
     srv = ThreadingHTTPServer((clean_host, int(port)), _Handler)
     srv.daemon_threads = True
-    threading.Thread(target=srv.serve_forever, name="sms-webhook-server", daemon=True).start()
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, name="sms-webhook-server", daemon=True).start()
     return srv
 
 

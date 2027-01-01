@@ -1,6 +1,7 @@
 """Release manifests contain code only. Runtime state never enters the release history."""
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -55,27 +56,91 @@ def manifest(scripts):
     return paths
 
 
-def live(name):
+def live(name, _checked_parents=None):
     top, tail = name.split("/", 1)
     dest = ROOTS[top] / tail
     if ".." in dest.parts or not dest.is_relative_to(ROOTS[top]) or dest.is_symlink():
         raise ValueError("unsafe release member")
-    if dest.parent.resolve() != dest.parent:
-        raise ValueError("symlinked installation")
+    parent = dest.parent
+    if _checked_parents is None or parent not in _checked_parents:
+        if parent.resolve() != parent:
+            raise ValueError("symlinked installation")
+        if _checked_parents is not None:
+            _checked_parents.add(parent)
     return dest
 
 
-def copy(source, dest):
+def _write_mode(dest, raw, mode):
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as out:
+            out.write(raw)
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
+def _copy_pyc(source, dest, src_bytes=None, *, atomic=True, _made_dirs=None):
+    """Preserve a verified CHECKED_HASH bytecode cache whose hash matches the exact source bytes."""
+    if source.suffix != ".py":
+        return
+    try:
+        pyc = Path(importlib.util.cache_from_source(str(source)))
+        if not pyc.is_file() or pyc.is_symlink():
+            return
+        with pyc.open("rb") as fh:
+            header = fh.read(16)
+            if (
+                len(header) < 16
+                or header[:4] != importlib.util.MAGIC_NUMBER
+                or int.from_bytes(header[4:8], "little") != 3
+            ):
+                return
+            raw_src = source.read_bytes() if src_bytes is None else src_bytes
+            if header[8:16] != importlib.util.source_hash(raw_src):
+                return
+            pyc_raw = header + fh.read()
+        dest_dir = dest.parent / "__pycache__"
+        if _made_dirs is None or dest_dir not in _made_dirs:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            if _made_dirs is not None:
+                _made_dirs.add(dest_dir)
+        dest_pyc = dest_dir / pyc.name
+        if atomic:
+            temp_pyc = dest_pyc.with_name(".deploy-" + pyc.name)
+            temp_pyc.unlink(missing_ok=True)
+            _write_mode(temp_pyc, pyc_raw, 0o600)
+            os.replace(temp_pyc, dest_pyc)
+        else:
+            _write_mode(dest_pyc, pyc_raw, 0o600)
+    except OSError:
+        return
+
+
+def copy(source, dest, _made_dirs=None):
     if not source.is_file() or source.is_symlink():
         raise ValueError("missing release member")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, dest)
-    dest.chmod(0o700 if source.suffix in (".py", ".sh") else 0o600)
+    parent = dest.parent
+    if _made_dirs is None or parent not in _made_dirs:
+        parent.mkdir(parents=True, exist_ok=True)
+        if _made_dirs is not None:
+            _made_dirs.add(parent)
+    raw = source.read_bytes()
+    mode = 0o700 if source.suffix in (".py", ".sh") else 0o600
+    _write_mode(dest, raw, mode)
+    return raw
 
 
 def stage(target, names):
+    made_dirs = set()
     for name in names:
-        copy(ROOT / name, target / name)
+        src, dst = ROOT / name, target / name
+        raw = copy(src, dst, made_dirs)
+        _copy_pyc(src, dst, raw, atomic=False, _made_dirs=made_dirs)
     return dict(commit=revision(), files=names)
 
 
@@ -97,8 +162,11 @@ def snapshot(previous):
     key = uuid.uuid4().hex
     dest = STORE / key
     dest.mkdir()
+    checked_parents, made_dirs = set(), set()
     for name in previous["files"]:
-        copy(live(name), dest / name)
+        src, dst = live(name, checked_parents), dest / name
+        raw = copy(src, dst, made_dirs)
+        _copy_pyc(src, dst, raw, atomic=False, _made_dirs=made_dirs)
     atomic_write_json(dest / "version.json", previous)
     return key
 
@@ -113,24 +181,44 @@ def prune():
                 shutil.rmtree(path)
 
 
-def replace(source, name):
-    path = live(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
+def replace(source, name, _checked_parents=None, _made_dirs=None, _pycache_map=None):
+    path = live(name, _checked_parents)
+    parent = path.parent
+    if _made_dirs is None or parent not in _made_dirs:
+        parent.mkdir(parents=True, exist_ok=True)
+        if _made_dirs is not None:
+            _made_dirs.add(parent)
     temp = path.with_name(".deploy-" + path.name)
     temp.unlink(missing_ok=True)
-    copy(source / name, temp)
+    src = source / name
+    raw = copy(src, temp, _made_dirs)
     os.replace(temp, path)
     if path.suffix == ".py":
-        for cache in (path.parent / "__pycache__").glob(path.stem + ".*.pyc"):
-            cache.unlink(missing_ok=True)
+        cache_dir = parent / "__pycache__"
+        if _pycache_map is not None:
+            if cache_dir not in _pycache_map:
+                by_stem = {}
+                if cache_dir.is_dir():
+                    with os.scandir(cache_dir) as it:
+                        for entry in it:
+                            if entry.name.endswith(".pyc"):
+                                by_stem.setdefault(entry.name.partition(".")[0], []).append(Path(entry.path))
+                _pycache_map[cache_dir] = by_stem
+            for cache in _pycache_map[cache_dir].pop(path.stem, ()):
+                cache.unlink(missing_ok=True)
+        else:
+            for cache in cache_dir.glob(path.stem + ".*.pyc"):
+                cache.unlink(missing_ok=True)
+        _copy_pyc(src, path, raw, atomic=True, _made_dirs=_made_dirs)
 
 
 def install(source, version, other):
     # All readers are stopped. Every replacement is atomic within its own filesystem.
+    checked_parents, made_dirs, pycache_map = set(), set(), {}
     for name in version["files"]:
-        replace(source, name)
+        replace(source, name, checked_parents, made_dirs, pycache_map)
     for name in set(other["files"]) - set(version["files"]):
-        path = live(name)
+        path = live(name, checked_parents)
         path.with_name(".deploy-" + path.name).unlink(missing_ok=True)
         path.unlink(missing_ok=True)
 
@@ -214,7 +302,10 @@ def arm_recovery():
                "deploy_health.py", "deploy_host.sh", "sandbox_mode.sh", "sandbox_health.py", "sandbox_check.py",
                "wait_bridge_idle.py", "trusted_runtime.py", "trusted_files.py", "io_utils.py", "apply_secrets.sh", "setup_playwright_mcp.sh")
     for name in sources:
-        atomic_write_text(helper / name, (ROOT / "scripts" / name).read_text())
+        src = ROOT / "scripts" / name
+        dst = helper / name
+        atomic_write_text(dst, src.read_text())
+        _copy_pyc(src, dst)
     for name in ("advisor/MEMORY.md", "config/autonomy.example.json"):
         atomic_write_text(STORE / "recovery" / name, (ROOT / name).read_text())
     atomic_write_text(STORE / "workspace", str(WORK))

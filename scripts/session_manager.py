@@ -893,7 +893,7 @@ class EphemeralTakeoverServer:
         bind_port = self._static_port if ("public_base_url" in self._tunnel_chain and self._static_port > 0) else 0
         self._httpd = ReusableTCPServer((self.bind_host, bind_port), Handler)
         self._port = int(self._httpd.server_address[1])
-        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread = threading.Thread(target=self._httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         self._thread.start()
 
         errors: list[str] = []
@@ -946,7 +946,7 @@ class EphemeralTakeoverServer:
                     self._httpd = new_httpd
                     self.bind_host = self._fallback_bind_host
                     self._port = int(self._httpd.server_address[1])
-                    self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+                    self._thread = threading.Thread(target=self._httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
                     self._thread.start()
                     if old_httpd is not None:
                         try:

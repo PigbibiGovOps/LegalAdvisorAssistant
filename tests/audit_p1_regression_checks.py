@@ -192,16 +192,17 @@ def run(check) -> None:
             [
                 os.sys.executable,
                 "-c",
-                f"import fcntl,os,time; fd=os.open({str(lock_target.parent / '.demo.json.lock')!r}, os.O_CREAT|os.O_RDWR, 0o600); fcntl.flock(fd, fcntl.LOCK_EX); time.sleep(5)",
-            ]
+                f"import fcntl,os,time; fd=os.open({str(lock_target.parent / '.demo.json.lock')!r}, os.O_CREAT|os.O_RDWR, 0o600); fcntl.flock(fd, fcntl.LOCK_EX); print('ready', flush=True); time.sleep(5)",
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
         )
         try:
             time_waited = False
-            import time as _t
-
-            _t.sleep(0.25)
+            if holder.stdout is not None:
+                holder.stdout.readline()
             try:
-                with io_utils.file_lock(lock_target, timeout_seconds=0.2):
+                with io_utils.file_lock(lock_target, timeout_seconds=0.05):
                     pass
             except TimeoutError:
                 time_waited = True

@@ -27,18 +27,19 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Detect scan-and-deploy test scope
+      - name: Detect PDF scan test scope
         id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
           BASE_REF: ${{ github.base_ref }}
           BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT_NAME" == "schedule" || "$EVENT_NAME" == "workflow_dispatch" ]]; then
+          if [[ "$EVENT_NAME" == "schedule" || "$EVENT_NAME" == "workflow_dispatch" || ( "$EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" ) ]]; then
             echo "run_scan_test=true" >> "$GITHUB_OUTPUT"
-            echo "Full suite enabled for $EVENT_NAME"
+            echo "Full suite enabled for $EVENT_NAME ($GITHUB_REF)"
             exit 0
           fi
           CHANGED=""
@@ -51,12 +52,12 @@ jobs:
             echo "Base diff unavailable; defaulting run_scan_test=true"
             exit 0
           fi
-          if printf '%s\n' "$CHANGED" | grep -Eq '^(scripts/(enhance_scan_pdf\.py|document_pages\.py|case_search_index\.py|intake_official_doc\.py|deploy_.*\.py|deploy_workspace\.sh|deploy_host\.sh|apply_secrets\.sh|rollout_limit\.py)|deploy/.*|tests/(test_enhance_scan_pdf\.py|document_page_checks\.py|paper_checks\.py|deployment_checks\.py)|\.github/workflows/unit-tests\.yml)$'; then
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(scripts/(enhance_scan_pdf\.py|document_pages\.py|case_search_index\.py|intake_official_doc\.py|paper_.*\.py)|tests/(test_enhance_scan_pdf\.py|document_page_checks\.py|paper_checks\.py)|\.github/workflows/unit-tests\.yml)$'; then
             echo "run_scan_test=true" >> "$GITHUB_OUTPUT"
-            echo "Matched scan/deploy scope; running test_enhance_scan_pdf.py"
+            echo "Matched PDF scan scope; running test_enhance_scan_pdf.py"
           else
             echo "run_scan_test=false" >> "$GITHUB_OUTPUT"
-            echo "No scan/deploy changes; skipping test_enhance_scan_pdf.py"
+            echo "No PDF scan changes; skipping test_enhance_scan_pdf.py"
           fi
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -64,68 +65,62 @@ jobs:
           python-version: "3.12"
 
       - name: Install Python test dependencies
-        run: python -m pip install --upgrade pip && pip install pymupdf pillow numpy
+        run: python -c "import pymupdf, PIL, numpy" 2>/dev/null || python -m pip install --disable-pip-version-check pymupdf pillow numpy
 
-      - name: Run guardrail gate regression tests
-        run: python tests/test_gates.py
+      - name: Run core guardrail, bridge, autonomy & workflow test suites (max 2 workers)
+        run: |
+          python - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          import subprocess, sys, time
 
-      - name: Run watchdog unit tests
-        run: python tests/test_watchdog.py
+          SUITES = [
+              "tests/test_gates.py",
+              "tests/test_bridge.py",
+              "tests/test_case_event_bus.py",
+              "tests/test_autonomy_policy.py",
+              "tests/test_governance_constraints.py",
+              "tests/test_watchdog.py",
+              "tests/test_auth_flows.py",
+              "tests/test_workflow_ops.py",
+              "tests/test_web_agent.py",
+              "tests/test_static_ast.py",
+              "tests/test_case_ops.py",
+              "tests/test_captcha_solver.py",
+              "tests/test_pdf_img_convert.py",
+              "tests/test_model_selector.py",
+              "tests/test_agent_runners.py",
+              "tests/test_personal_profile.py",
+              "tests/test_slider_solver.py",
+              "tests/test_identity_mode.py",
+              "tests/test_12345_identity_cases.py",
+          ]
 
-      - name: Run model floor tests
-        run: python tests/test_model_selector.py
+          def run_one(path):
+              t0 = time.monotonic()
+              proc = subprocess.run([sys.executable, path], capture_output=True, text=True)
+              return path, proc.returncode, time.monotonic() - t0, proc.stdout, proc.stderr
 
-      - name: Run Telegram bridge & memory compaction tests
-        run: python tests/test_bridge.py
-
-      - name: Run CAPTCHA recognition & human fallback tests
-        run: python tests/test_captcha_solver.py
-
-      - name: Slider solver (AI drag) tests
-        run: python tests/test_slider_solver.py
-
-      - name: Run B-level autonomy policy tests
-        run: python tests/test_autonomy_policy.py
-
-      - name: Run case state, deadline and evidence index tests
-        run: python tests/test_case_ops.py
-
-      - name: Run event-driven case progression bus and unified AI client tests
-        run: python tests/test_case_event_bus.py
-
-      - name: Run governance and soft/hard constraint checks
-        run: python tests/test_governance_constraints.py
-
-      - name: Run anonymous/real-name identity mode tests
-        run: python tests/test_identity_mode.py
-
-      - name: Run separate 12345 real-name/anonymous case-shape tests
-        run: python tests/test_12345_identity_cases.py
+          failed = []
+          with ThreadPoolExecutor(max_workers=2) as pool:
+              for path, rc, dt, out, err in pool.map(run_one, SUITES):
+                  print(f"=== {path} ({dt:.1f}s, rc={rc}) ===", flush=True)
+                  if out:
+                      print(out, end="" if out.endswith("\n") else "\n", flush=True)
+                  if err:
+                      print(err, end="" if err.endswith("\n") else "\n", file=sys.stderr, flush=True)
+                  if rc != 0:
+                      failed.append((path, rc))
+          if failed:
+              print(f"FAILED SUITES: {failed}", file=sys.stderr, flush=True)
+              sys.exit(1)
+          PY
 
       - name: Run scan-to-A4 PDF red-seal processor tests
         if: steps.scope.outputs.run_scan_test == 'true'
         run: python tests/test_enhance_scan_pdf.py
 
-      - name: Run PDF-to-image converter tests
-        run: python tests/test_pdf_img_convert.py
-
-      - name: Run portal auth flow and secret wiring regression tests
-        run: python tests/test_auth_flows.py
-
-      - name: Run universal visual web agent, modal resolver & playbook learning tests
-        run: python tests/test_web_agent.py
-
-      - name: Run approval store, silent SMS relay, 1A takeover & channel adapter tests
-        run: python tests/test_workflow_ops.py
-
-      - name: Run personal adaptation overlay & safety invariant tests
-        run: python tests/test_personal_profile.py
-
-      - name: Run pluggable agent runner abstraction tests
-        run: python tests/test_agent_runners.py
-
-      - name: Static AST undefined-name check across scripts
-        run: python tests/test_static_ast.py
+      - name: Run guarded deployment & recovery tests
+        run: python tests/test_deployment.py
 
       - name: Audit entire repository (including tests and docs) for zero PII leakage
         run: |

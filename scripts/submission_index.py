@@ -9,15 +9,30 @@ from trusted_runtime import private_dir
 
 _FIELDS = ("receipt_no", "query_code", "search_code", "searchCode", "case_no", "petition_no", "xfjbh", "recordid", "searchcode",
            "record_id", "ticket_no", "report_no", "complaint_no", "filing_no", "case_ref")
+_CODE_RE = re.compile(r"[a-zA-Z0-9_-]{6,80}")
+_LOOKUP_RE = re.compile(r"(?<![A-Z0-9_./-])[A-Z0-9_-]{6,80}(?![A-Z0-9_-]|[./][A-Z0-9])")
 
 
 def codes(row):
     if not isinstance(row, dict):
         return set()
-    found = {s.upper() for k in _FIELDS if re.fullmatch(r"[a-zA-Z0-9_-]{6,80}", s := str(row.get(k) or "").strip())}
-    found.update(str(v).upper() for v in row.get("receipt_codes", []) if re.fullmatch(r"[a-zA-Z0-9_-]{6,80}", str(v)))
+    found = set()
+    for k in _FIELDS:
+        val = row.get(k)
+        if val:
+            s = str(val).strip()
+            if s and _CODE_RE.fullmatch(s):
+                found.add(s.upper())
+    rc = row.get("receipt_codes")
+    if rc:
+        for v in rc:
+            sv = str(v)
+            if _CODE_RE.fullmatch(sv):
+                found.add(sv.upper())
     for k in ("receipt", "result", "list_entry"):
-        found.update(codes(row.get(k)))
+        sub = row.get(k)
+        if isinstance(sub, dict):
+            found.update(codes(sub))
     return found
 
 
@@ -83,7 +98,7 @@ def lookup(items, row):
     refs = codes(row)
     if not refs:
         text = str(row.get("summary") or row.get("preview") or row.get("text") or "")
-        refs = set(re.findall(r"(?<![A-Z0-9_./-])[A-Z0-9_-]{6,80}(?![A-Z0-9_-]|[./][A-Z0-9])", text.upper()))
+        refs = set(_LOOKUP_RE.findall(text.upper()))
     hits = [items[code] for code in refs if code in items]
     if hits and not hits[0].get("ambiguous") and all(h == hits[0] for h in hits):
         return hits[0]

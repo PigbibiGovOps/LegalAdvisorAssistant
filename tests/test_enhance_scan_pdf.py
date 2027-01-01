@@ -103,9 +103,6 @@ def run_tests() -> None:
             f"pages={res['pages']} size_kb={res['size_kb']} dims={dims}",
         )
 
-    # This deploy suite runs with all three eager runtime dependencies.
-    import deployment_checks
-    deployment_checks.run(check)
     passed = sum(1 for _, ok, _ in results if ok)
     print(f"\nENHANCE_SCAN_PDF SUMMARY: {passed}/{len(results)} tests passed")
     if passed != len(results):

@@ -1,8 +1,11 @@
 import isolated_home  # noqa: F401
+import compileall
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import json
 import os
 from pathlib import Path
+import py_compile
 import shlex
 import shutil
 import subprocess
@@ -87,6 +90,11 @@ class Machine:
         for file, stub in (("ai_service_client.py", GATEWAY), ("tg_client.py", TELEGRAM)):
             with (self.scripts / file).open("a") as output:
                 output.write(stub)
+        compileall.compile_dir(
+            self.scripts,
+            quiet=1,
+            invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH,
+        )
         binary = home / ".local/bin"
         binary.mkdir(parents=True)
         (binary / "systemctl").write_text(SYSTEMCTL)
@@ -206,8 +214,6 @@ def recovery(m, check):
     check("Interrupted rollback preserves owner changes and restores untouched file",
           "OWNER_EDIT=keep" in bot.read_text() and cloud.read_bytes() == original[1])
     manual(m, check)
-    queued(m, check)
-    faults(m, check)
 
 
 def manual(m, check):
@@ -261,17 +267,40 @@ def run(check):
     if os.getenv("GITHUB_WORKFLOW", "").startswith("Deploy"):
         # The pull request already rehearsed whole installations. The deployment needs its ten minutes itself.
         return
-    with tempfile.TemporaryDirectory() as temp:
-        m = Machine(Path(temp))
-        if m.call("a"):
-            check("Normal deploy", False, m.log)
-            return
-        check("Normal deploy is silent", m.version() == "a" and not m.notices(), m.log)
-        (m.live / "MEMORY.md").write_text("keep")
-        (m.live / "scripts/adapters/local/private.py").touch()
-        repair(m, check)
-        rejected(m, check)
-        recovery(m, check)
+
+    def _run_branch_a():
+        recorded = []
+        rec = lambda name, ok, detail="": recorded.append((name, ok, detail))
+        with tempfile.TemporaryDirectory() as temp:
+            m = Machine(Path(temp))
+            if m.call("a"):
+                rec("Normal deploy", False, m.log)
+                return recorded
+            rec("Normal deploy is silent", m.version() == "a" and not m.notices(), m.log)
+            (m.live / "MEMORY.md").write_text("keep")
+            (m.live / "scripts/adapters/local/private.py").touch()
+            repair(m, rec)
+            rejected(m, rec)
+            recovery(m, rec)
+        return recorded
+
+    def _run_branch_b():
+        recorded = []
+        rec = lambda name, ok, detail="": recorded.append((name, ok, detail))
+        with tempfile.TemporaryDirectory() as temp:
+            m = Machine(Path(temp))
+            if m.call("a"):
+                rec("Queue and faults baseline deploy", False, m.log)
+                return recorded
+            queued(m, rec)
+            faults(m, rec)
+        return recorded
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fa = pool.submit(_run_branch_a)
+        fb = pool.submit(_run_branch_b)
+        for name, ok, detail in fa.result() + fb.result():
+            check(name, ok, detail)
 
 
 def retention(check):

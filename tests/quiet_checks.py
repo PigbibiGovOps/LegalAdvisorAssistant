@@ -236,7 +236,7 @@ def lists(check):
     feed.observe(response)
     check("Failed page stays incomplete", feed.failed)
     with trace.scan(True), patch.dict(trace.BUDGET, petition=0.01):
-        value = trace.bounded("petition", lambda: time.sleep(0.1), "defer")
+        value = trace.bounded("petition", lambda: time.sleep(0.04), "defer")
         check("Slow channel independent of next", value == "defer" and trace.bounded("womail", lambda: 1, 0) == 1)
     rows_empty, _ = feeds.lists.decode({"code": 200, "data": {"list": [], "records": []}}, "deliveries", feeds.FIELDS["deliveries"])
     check("Court list envelope with multiple empty list fields decodes as empty", rows_empty == [], rows_empty)
@@ -551,7 +551,7 @@ def more_checks(check, root):
     before = dict(id="a", status="new")
     with trace.scan(True), patch.object(trace, "left", return_value=3.01):
         try:
-            closures.detail(None, before, {}, lambda *args: time.sleep(.2))
+            closures.detail(None, before, {}, lambda *args: time.sleep(.05))
         except TimeoutError:
             pass
     check("Timed out individual details do not corrupt the list", before.get("detail_failures") == 1

@@ -217,9 +217,10 @@ def activate(budget, version, fallback=None):
         else:
             print("sandbox agy round before acceptance (170s)", flush=True)
             budget.run("sandbox agy recheck", "bash", HOST, "--agy", stamp, "0", limit=185)
-    for unit in timers(version):
-        budget.ctl("enable", "--now", unit)
-        budget.ctl("is-active", "--quiet", unit)
+    active_timers = timers(version)
+    if active_timers:
+        budget.ctl("enable", "--now", *active_timers)
+        budget.ctl("is-active", "--quiet", *active_timers)
     budget.ctl("is-active", "--quiet", BOT)
     return later
 
@@ -247,8 +248,9 @@ def accept(budget, version, later):
 def resume(budget, previous):
     if files.env().get("ADVISOR_AGENT_SANDBOX") == "on":
         budget.ctl("start", BROKER)
-    for timer in timers(previous):
-        budget.ctl("start", timer)
+    prev_timers = timers(previous)
+    if prev_timers:
+        budget.ctl("start", *prev_timers)
     if BRIDGE in previous["files"]:
         budget.ctl("start", BOT)
 

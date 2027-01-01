@@ -1957,6 +1957,8 @@ def _run_with_keepalive(
     progress_delay_seconds: float = 20.0,
     progress_interval_seconds: float = 15.0,
     stage_fn=None, budget=None, background=False,
+    interrupt_poll_seconds: float = 0.8,
+    loop_sleep_seconds: float = 0.2,
 ) -> tuple[int, str, str]:
     eff_timeout, eff_idle = _turn_timeouts(timeout_seconds, idle_timeout_seconds)
     budget = budget or turn_guard.Turn()
@@ -2020,7 +2022,7 @@ def _run_with_keepalive(
             if any((budget.stop(), elapsed >= eff_timeout, budget.clock() - budget.active >= eff_idle)):
                 timed_out_reason = budget.continue_later()
                 break
-            if interrupt_check_fn is not None and now - last_check_ts >= 0.8:
+            if interrupt_check_fn is not None and now - last_check_ts >= interrupt_poll_seconds:
                 last_check_ts = now
                 try:
                     if interrupt_check_fn():
@@ -2058,7 +2060,7 @@ def _run_with_keepalive(
                         heartbeat_file.write_text(str(int(time.time())), encoding="utf-8")
                     except Exception:
                         pass
-            time.sleep(0.2)
+            time.sleep(loop_sleep_seconds)
 
         if interrupted or timed_out_reason:
             try:

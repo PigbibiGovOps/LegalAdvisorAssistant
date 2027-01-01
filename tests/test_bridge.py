@@ -758,6 +758,8 @@ def run_tests() -> None:
             heartbeat_file=None,
             interrupt_check_fn=trip_on_first,
             timeout_seconds=10.0,
+            interrupt_poll_seconds=0.02,
+            loop_sleep_seconds=0.01,
         )
         check(
             "BR-16c 真实子进程在插话检查触发时立即终止并返回INTERRUPTED_RC",
@@ -1373,13 +1375,14 @@ def run_tests() -> None:
         # 27. Live progress indicator starts, edits in place, and clears after subprocess completes
         prog_events: list[tuple[str, Any]] = []
         rc_prog, out_prog, _ = br._run_with_keepalive(
-            [sys.executable, "-c", "import time; time.sleep(0.55); print('done')"],
+            [sys.executable, "-c", "import time; time.sleep(0.18); print('done')"],
             str(ws),
             None,
             progress_start_fn=lambda txt: prog_events.append(("start", txt)) or 999,
             progress_edit_fn=lambda mid, txt: prog_events.append(("edit", mid)) or True,
             progress_clear_fn=lambda mid: prog_events.append(("clear", mid)) or True,
-            progress_delay_seconds=0.15, progress_interval_seconds=0.2,
+            progress_delay_seconds=0.04, progress_interval_seconds=0.05,
+            loop_sleep_seconds=0.01,
             stage_fn=lambda: "正在帮你查询" if prog_events else "我在处理，好了告诉你",
         )
         check(

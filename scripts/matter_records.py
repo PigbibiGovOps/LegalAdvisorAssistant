@@ -55,16 +55,21 @@ def means(data, title, automatic):
     return ""
 
 
+_REF_RE = re.compile(r"[a-zA-Z0-9_-]+")
+_BLANK_LINK_RE = re.compile(r"空白办结程序违规督办[：:]\s*([A-Za-z0-9_-]+)")
+_PROGRESS_BODY_RE = re.compile(r"关于「([^」]+)」办理进度")
+
+
 def refs(row):
-    return receipts.codes(row) | {v.upper() for v in petition_window.refs(row) if re.fullmatch("[a-zA-Z0-9_-]+", v)}
+    return receipts.codes(row) | {v.upper() for v in petition_window.refs(row) if _REF_RE.fullmatch(v)}
 
 
-def normalize(data):
+def normalize(data, *, _codes=None):
     row = dict(data)
     row["organ"] = str(data.get("organ") or data.get("target_organ") or data.get("organ_name") or "").strip()
     row["subject"] = str(data.get("subject") or data.get("summary") or data.get("title") or "").strip()
     row["submitted_at"] = day(data.get("submitted_at"))
-    row["receipt_codes"] = sorted(refs(data))
+    row["receipt_codes"] = list(_codes) if _codes is not None else sorted(refs(data))
     row["links"] = ["ref:" + code for code in row["receipt_codes"]]
     row["title"] = row.get("title") or row["subject"]
     return row
@@ -73,10 +78,10 @@ def normalize(data):
 def previous_links(data, row):
     title = row["subject"]
     links = set(row["links"])
-    if match := re.search(r"空白办结程序违规督办[：:]\s*([A-Za-z0-9_-]+)", title):
+    if match := _BLANK_LINK_RE.search(title):
         links.add("ref:" + match[1].upper())
     original = data.get("matter_subject") or title.removeprefix("履职进度监督：")
-    if match := re.search(r"关于「([^」]+)」办理进度", row["body"]):
+    if match := _PROGRESS_BODY_RE.search(row["body"]):
         original = match[1]
     if pair := mc.pair(data.get("matter_organ") or row["organ"], original):
         links.add(pair)
@@ -107,14 +112,17 @@ def filing(rec):
     status = rec["status"]
     automatic = is_automatic(rec)
     stamp = submission_date(rec)
-    row = normalize(dict(data, receipt_codes=sorted(refs(rec) | refs(data)),
+    rec_refs = refs(rec)
+    all_codes = sorted(rec_refs | refs(data))
+    row = normalize(dict(data, receipt_codes=all_codes,
                          submitted_at=stamp, case_id=data.get("case_id") or data.get("case_state_id") or rec.get("case_id"),
                          summary=data.get("summary") or rec.get("summary"),
-                         target_organ=data.get("target_organ") or rec.get("target_organ") or rec.get("target_label")))
+                         target_organ=data.get("target_organ") or rec.get("target_organ") or rec.get("target_label")),
+                    _codes=all_codes)
     row.update(channel=rec.get("channel", "petition"), automatic=automatic, status=status,
                body=data.get("body") or data.get("body_text") or "", source_id=rec.get("approval_id") or rec.get("queue_id"),
                filed=status in TERMINAL, pending=status in UNCERTAIN or status in ("PENDING", "APPROVED"),
-               own_codes=sorted(refs(rec)), identity_mode=rec.get("identity_mode") or data.get("identity_mode"))
+               own_codes=sorted(rec_refs), identity_mode=rec.get("identity_mode") or data.get("identity_mode"))
     row["means"] = means(data, row["subject"], automatic)
     row["links"] = previous_links(data, row)
     route_from_prior(data, row)
