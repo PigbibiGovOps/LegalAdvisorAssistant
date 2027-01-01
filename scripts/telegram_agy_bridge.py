@@ -51,6 +51,8 @@ import followup_login
 import telegram_inbox as intake
 import telegram_targets as targets
 import agent_launcher as launcher
+import agent_runners
+import personal_profile
 import sandbox_health
 from sandbox_transcript import bounded as bounded_transcript, _transcript_tail
 from approval_delivery import chat_previews, resend_chat_cards, send_preview
@@ -714,6 +716,101 @@ def build_agy_command(
         if d.is_dir():
             cmd.extend(["--add-dir", str(d)])
     return cmd
+
+
+def _resolve_active_runner(
+    agy_bin: str | None,
+    model: str | None,
+    mode: str | None,
+    workspace: Path | None = None,
+    *,
+    allow_autodetect: bool = False,
+) -> agent_runners.AgentRunner | None:
+    """Return a pluggable non-agy AgentRunner when explicitly configured (or auto-detected at daemon startup).
+
+    Returns `None` when using the default `agy` runner so existing `build_agy_command` /
+    `parse_agy_json_output` behavior and all tests stay 100% backwards-compatible.
+    """
+    try:
+        cfg = agent_runners.resolve_runner_config(
+            model=model,
+            mode=mode,
+            workspace=workspace,
+        )
+    except Exception:
+        return None
+    if cfg.runner_type == "agy":
+        return None
+    if not allow_autodetect and cfg.source not in {"arg", "env", "profile"}:
+        return None
+    return agent_runners.create_runner(cfg)
+
+
+def _run_http_turn_with_keepalive(
+    active_runner: agent_runners.AgentRunner,
+    prompt: str,
+    session_id: str | None,
+    workspace: Path | None,
+    heartbeat_file: Path | None,
+    typing_fn=None,
+    *,
+    model_override: str | None = None,
+    timeout_seconds: float = 180.0,
+    read_only: bool = False,
+) -> tuple[int, str, str]:
+    """Execute an HTTP runner turn on a worker thread while keeping heartbeat & Telegram typing alive."""
+    box: dict[str, Any] = {}
+    done = threading.Event()
+
+    def _worker() -> None:
+        try:
+            box["res"] = active_runner.run_turn(
+                prompt,
+                session_id=session_id,
+                workspace=workspace,
+                timeout_seconds=timeout_seconds,
+                read_only=read_only,
+                model_override=model_override,
+            )
+        except Exception as exc:
+            box["exc"] = exc
+        finally:
+            done.set()
+
+    th = threading.Thread(target=_worker, name="http-runner-turn", daemon=True)
+    th.start()
+    last_hb = 0.0
+    last_typing = 0.0
+    while not done.wait(timeout=1.0):
+        now = time.monotonic()
+        if heartbeat_file is not None and now - last_hb >= 10.0:
+            try:
+                heartbeat_file.write_text(str(int(time.time())), encoding="utf-8")
+            except OSError:
+                pass
+            last_hb = now
+        if typing_fn is not None and now - last_typing >= 4.0:
+            try:
+                typing_fn()
+            except Exception:
+                pass
+            last_typing = now
+    if "exc" in box:
+        return 1, "", str(box["exc"])
+    res: agent_runners.RunnerTurnResult = box["res"]
+    return res.rc, res.raw_stdout or res.reply, res.stderr
+
+
+def _parse_runner_reply(
+    active_runner: agent_runners.AgentRunner | None,
+    stdout: str,
+    stderr: str = "",
+    rc: int = 0,
+) -> tuple[str, str | None]:
+    if active_runner is None:
+        return parse_agy_json_output(stdout)
+    parsed = active_runner.parse_output(stdout, stderr, rc)
+    return parsed.reply, parsed.session_id
 
 
 def default_extra_dirs() -> list[Path]:
@@ -1705,15 +1802,28 @@ def compact_memory_silently(
     cid = state.get("conversation_id")
     if not cid:
         return state
+    active_runner = _resolve_active_runner(agy_bin, model, mode, workspace)
+
     def ask(prompt):
-        cmd = build_agy_command(agy_bin, prompt, cid, model, mode, extra_dirs=extra_dirs)
-        rc, stdout, err = exec_agy_fn(cmd, str(workspace))
+        if active_runner is not None and active_runner.capabilities.transport == "http" and exec_agy_fn is None:
+            rc, stdout, err = _run_http_turn_with_keepalive(
+                active_runner, prompt, cid, workspace, None, model_override=model, timeout_seconds=120.0
+            )
+        else:
+            cmd = (
+                active_runner.build_command(
+                    prompt, session_id=cid, workspace=workspace, extra_dirs=extra_dirs, model_override=model, mode_override=mode
+                )
+                if active_runner is not None
+                else build_agy_command(agy_bin, prompt, cid, model, mode, extra_dirs=extra_dirs)
+            )
+            rc, stdout, err = exec_agy_fn(cmd, str(workspace))
         if rc:
             launcher.notify_unavailable(err, sandbox_notice)
             raise ValueError("Compaction unavailable")
         if extract_denied_actions(stdout):
             raise ValueError("Compaction denied")
-        return parse_agy_json_output(stdout)[0]
+        return _parse_runner_reply(active_runner, stdout, err, rc)[0]
 
     if not conversation_memory.compact(workspace, max_compact_bytes, COMPACT_MEMORY_PROMPT, ask):
         state["compact_after_turn"] = int(state.get("turn_count", 0)) + 5
@@ -2424,11 +2534,22 @@ def coalesce_messages(
 
 
 def _prepare_phone(batch, fetch, workspace, binary, model, mode, execute, heartbeat, state, path, pending):
+    active_runner = _resolve_active_runner(binary, model, mode, workspace)
+
     def ask(prompt):
-        cmd = build_agy_command(binary, prompt, None, model, mode)
+        if active_runner is not None and active_runner.capabilities.transport == "http" and execute is None:
+            rc, stdout, err = _run_http_turn_with_keepalive(
+                active_runner, prompt, None, workspace, heartbeat, model_override=model, timeout_seconds=60.0, read_only=True
+            )
+            return "" if rc or extract_denied_actions(stdout) else _parse_runner_reply(active_runner, stdout, err, rc)[0]
+        cmd = (
+            active_runner.build_command(prompt, session_id=None, workspace=workspace, model_override=model, mode_override=mode)
+            if active_runner is not None
+            else build_agy_command(binary, prompt, None, model, mode)
+        )
         run = execute or (lambda c, cwd: _run_with_keepalive(c, cwd, heartbeat, timeout_seconds=60))
-        rc, stdout, _ = run(cmd, str(workspace))
-        return "" if rc or extract_denied_actions(stdout) else parse_agy_json_output(stdout)[0]
+        rc, stdout, err = run(cmd, str(workspace))
+        return "" if rc or extract_denied_actions(stdout) else _parse_runner_reply(active_runner, stdout, err, rc)[0]
 
     notice = phone.prepare(batch, fetch, workspace / "inbox", ask, _maybe_convert_voice_to_mp3)
     if state.get("in_flight_batch") and len(state["in_flight_batch"]) == len(batch) and any(map(intake.is_media, batch)):
@@ -3221,6 +3342,14 @@ def handle_message_batch(
             )
 
     dirs = default_extra_dirs() if extra_dirs is None else extra_dirs
+    active_runner = _resolve_active_runner(agy_bin, effective_model, mode, workspace)
+    if not auto:
+        try:
+            overlay_text = personal_profile.compose_prompt_overlays(workspace=workspace, include_base_docs=False)
+            if overlay_text:
+                prompt_parts.append(overlay_text)
+        except Exception:
+            pass
     budget = turn_guard.Turn(dict(valid_msgs[0], text=text), brain_root, now_fn)
     cid = None if auto else state.get("conversation_id")
     max_interjections, interject_round = 5, 0
@@ -3283,7 +3412,23 @@ def handle_message_batch(
     buffered = queue.pending()
     while True:
         full_prompt = _build_turn_prompt()
-        cmd = build_agy_command(agy_bin, full_prompt, cid, effective_model, mode, extra_dirs=dirs)
+        is_http_runner = active_runner is not None and active_runner.capabilities.transport == "http"
+        cmd = (
+            [active_runner.runner_type, "-p", full_prompt]
+            if is_http_runner
+            else (
+                active_runner.build_command(
+                    full_prompt,
+                    session_id=cid,
+                    workspace=workspace,
+                    extra_dirs=dirs,
+                    model_override=effective_model,
+                    mode_override=mode,
+                )
+                if active_runner is not None
+                else build_agy_command(agy_bin, full_prompt, cid, effective_model, mode, extra_dirs=dirs)
+            )
+        )
         captured_updates: list[dict] = []
         run_started_at = now_fn()
 
@@ -3301,6 +3446,16 @@ def handle_message_batch(
                 rc, stdout, stderr = waiting.invoke(exec_agy_fn, request, str(workspace))
                 if rc == INTERRUPTED_RC and interrupt_poll_fn is not None and not captured_updates:
                     _check_interrupt()
+            elif is_http_runner and active_runner is not None:
+                rc, stdout, stderr = _run_http_turn_with_keepalive(
+                    active_runner,
+                    full_prompt,
+                    cid,
+                    workspace,
+                    heartbeat_file,
+                    typing_fn,
+                    model_override=effective_model,
+                )
             else:
                 rc, stdout, stderr = turn_guard.finish(lambda part: _run_with_keepalive(
                     part, str(workspace), heartbeat_file, typing_fn, **shown,
@@ -3366,7 +3521,7 @@ def handle_message_batch(
     if consumed_revision_aid and state.get("pending_revision_approval_id") == consumed_revision_aid:
         state["pending_revision_approval_id"] = None
 
-    reply, new_cid = parse_agy_json_output(stdout)
+    reply, new_cid = _parse_runner_reply(active_runner, stdout, stderr, rc)
     if reply:
         waiting.successful_call(state, effective_model)
     if new_cid and not auto:
@@ -3374,16 +3529,28 @@ def handle_message_batch(
 
     if denied_actions := _retryable_denials(stdout, auto):
         retry_prompt, is_mcp_denial = _retry_instruction(denied_actions)
-        retry_cmd = build_agy_command(
-            agy_bin,
-            retry_prompt + "\n" + full_prompt,
-            new_cid or cid,
-            effective_model, mode, extra_dirs=dirs,
-        )
-        with phone.command(retry_cmd, workspace) as request:
-            retry_rc, retry_stdout, retry_stderr = runner(request, str(workspace))
+        retry_full = retry_prompt + "\n" + full_prompt
+        if active_runner is not None and active_runner.capabilities.transport == "http" and exec_agy_fn is None:
+            retry_rc, retry_stdout, retry_stderr = _run_http_turn_with_keepalive(
+                active_runner, retry_full, new_cid or cid, workspace, heartbeat_file, typing_fn, model_override=effective_model
+            )
+        else:
+            retry_cmd = (
+                active_runner.build_command(
+                    retry_full,
+                    session_id=new_cid or cid,
+                    workspace=workspace,
+                    extra_dirs=dirs,
+                    model_override=effective_model,
+                    mode_override=mode,
+                )
+                if active_runner is not None
+                else build_agy_command(agy_bin, retry_full, new_cid or cid, effective_model, mode, extra_dirs=dirs)
+            )
+            with phone.command(retry_cmd, workspace) as request:
+                retry_rc, retry_stdout, retry_stderr = runner(request, str(workspace))
         if retry_rc == 0:
-            retry_reply, retry_cid = parse_agy_json_output(retry_stdout)
+            retry_reply, retry_cid = _parse_runner_reply(active_runner, retry_stdout, retry_stderr, retry_rc)
             if retry_cid and not auto:
                 state["conversation_id"] = retry_cid
             if not extract_denied_actions(retry_stdout) and retry_reply:
@@ -3688,9 +3855,9 @@ def handle_message(
     )
 
 
-def _log_start(workspace, agy_bin, model, mode, debounce_seconds):
+def _log_start(workspace, agy_bin, model, mode, debounce_seconds, runner_type="agy"):
     print(
-        f"[telegram_agy_bridge] started workspace={workspace} agy={agy_bin} "
+        f"[telegram_agy_bridge] started workspace={workspace} runner={runner_type} agy={agy_bin} "
         f"model={model or 'auto'} mode={mode or 'default'} debounce={debounce_seconds}s interrupt=smart",
         flush=True,
     )
@@ -3775,7 +3942,11 @@ def main() -> int:
     state = sandbox_health.switch_conversation(load_state(state_file), state_file)
     store = aps.ApprovalStore()
     challenges = ac.AuthChallengeStore()
-    _log_start(workspace, agy_bin, model, mode, debounce_seconds)
+    detected_runner = _resolve_active_runner(agy_bin, model, mode, workspace, allow_autodetect=True)
+    active_runner_type = detected_runner.runner_type if detected_runner is not None else "agy"
+    if detected_runner is not None and not os.environ.get("ADVISOR_AGENT_RUNNER"):
+        os.environ["ADVISOR_AGENT_RUNNER"] = active_runner_type
+    _log_start(workspace, agy_bin, model, mode, debounce_seconds, runner_type=active_runner_type)
 
     def _handle_sigterm(signum: int, _frame: Any) -> None:
         raise KeyboardInterrupt(f"signal {signum}")

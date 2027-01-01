@@ -57,7 +57,10 @@ def readonly_scripts(ws):
 def bot_hidden():
     for path in Path("/proc").glob("[0-9]*/cmdline"):
         try:
-            if any(arg.endswith(b"/telegram_agy_bridge.py") for arg in path.read_bytes().split(b"\0")):
+            if any(
+                arg.endswith((b"/telegram_agy_bridge.py", b"/telegram_bot_bridge.py"))
+                for arg in path.read_bytes().split(b"\0")
+            ):
                 return False
         except FileNotFoundError:
             pass

@@ -21,6 +21,15 @@ _FIELDS = ("case_no", "enterprise", "status", "created_at")
 
 
 def ask(prompt, seconds):
+    try:
+        import agent_runners  # noqa: PLC0415
+
+        planner = agent_runners.resolve_planner_runner()
+    except Exception:
+        planner = None
+    if planner is not None:
+        res = planner.run_turn(prompt, read_only=True, timeout_seconds=seconds)
+        return "" if res.rc else res.reply
     binary = os.getenv("AGY_BIN") or shutil.which("agy") or str(Path.home() / ".local/bin/agy")
     cmd = [binary, "-p", prompt, "--output-format", "json"]
     if model := os.getenv("ADVISOR_MODEL", "").strip():

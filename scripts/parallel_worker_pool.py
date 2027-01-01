@@ -384,8 +384,43 @@ class ParallelWorkerPool:
             return {"accepted": False, "reason": "pool_full", "active": self.active_count()}
 
         prompt = header + text if on_complete else phone_messages.render([dict(msg, text=text)], [header])
-        cmd = _command(agy_bin, prompt, model, mode, extra_dirs)
-        run = exec_agy_fn or (lambda args, cwd: _run_isolated_agy(args, cwd, self.timeout_seconds, on_complete is not None, msg, progress))
+        active_runner = None
+        try:
+            import agent_runners  # noqa: PLC0415
+
+            cfg = agent_runners.resolve_runner_config(model=model, mode=mode, workspace=workspace)
+            if cfg.runner_type != "agy" and cfg.source in {"arg", "env", "profile"}:
+                active_runner = agent_runners.create_runner(cfg)
+        except Exception:
+            active_runner = None
+
+        if active_runner is not None and active_runner.capabilities.transport == "http" and exec_agy_fn is None:
+            cmd = [active_runner.runner_type, "-p", prompt]
+
+            def run(_args, _cwd):
+                res = active_runner.run_turn(
+                    prompt, workspace=workspace, timeout_seconds=self.timeout_seconds, model_override=model
+                )
+                return res.rc, res.raw_stdout or res.reply, res.stderr
+        elif active_runner is not None:
+            cmd = active_runner.build_command(
+                prompt, workspace=workspace, extra_dirs=extra_dirs, model_override=model, mode_override=mode
+            )
+            base_run = exec_agy_fn or (
+                lambda args, cwd: _run_isolated_agy(args, cwd, self.timeout_seconds, on_complete is not None, msg, progress)
+            )
+
+            def run(args, cwd):
+                rc, out, err = base_run(args, cwd)
+                parsed = active_runner.parse_output(out, err, rc)
+                normalized = json.dumps(
+                    {"response": parsed.reply, "conversation_id": parsed.session_id},
+                    ensure_ascii=False,
+                )
+                return rc, normalized, err
+        else:
+            cmd = _command(agy_bin, prompt, model, mode, extra_dirs)
+            run = exec_agy_fn or (lambda args, cwd: _run_isolated_agy(args, cwd, self.timeout_seconds, on_complete is not None, msg, progress))
 
         def work() -> None:
             delivered = False

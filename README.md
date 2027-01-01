@@ -6,10 +6,12 @@
 > 2. 本开源版**默认关闭所有无人值守自动提交与自动过码功能**（`config/autonomy.example.json` 中 `enabled: false`、`config/channels.json` 中 `captcha_solver.enabled: false` 与 `slider_solver.enabled: false`），所有对外提交均须使用者本人审核全文与预览截图，并回复一次性 4 位数字确认码后方可放行；
 > 3. 请勿在本仓库或任何公开分支提交真实姓名、身份证号、手机号、住址、真实法院案号、工单编号、凭据、Cookie 或真实案卷材料。
 
-基于 **Antigravity CLI (`agy`) + Telegram 单窗口对话 + 代码层提交前硬确认闸门** 的开源个人法律工作流与案卷协作框架。
+基于 **可插拔 Agent/LLM 运行时（`agy` / `claude` / `codex` / `gemini` / 任意 OpenAI 兼容 API / 自定义 CLI）+ Telegram 单窗口对话 + 代码层提交前硬确认闸门 + 零 Fork 个人定制覆盖层** 的开源个人法律工作流与案卷协作框架。
 
 ## 核心能力与安全架构
 
+- **多后端可插拔运行时（不绑定 `agy`，`scripts/agent_runners.py` + `scripts/telegram_bot_bridge.py`）**：默认自动检测并支持 Antigravity CLI (`agy`)、Claude Code (`claude`)、Codex CLI (`codex`)、Gemini CLI (`gemini`)、零 CLI 的 OpenAI 兼容 HTTP API（OpenAI / DeepSeek / Qwen / OpenRouter / vLLM / Ollama），以及安全参数数组模板 `custom`（永不调用 `shell=True`）。
+- **零 Fork 个人适配定制层（`scripts/personal_profile.py` + [docs/customization.md](docs/customization.md)）**：将个人沟通风格（`SOUL.local.md`）、办案习惯（`AGENTS.local.md`）、常用管辖地区与运行偏好（`profile.json`）、本地站点/渠道扩展（`*.local.json`）以及私有 `skills/` / `playbooks/` 存放在 `~/.config/legal-advisor/custom/`，与开源上游仓库彻底解耦；代码层强制锁定 Tier-1 红线与四位确认码闸门，绝不允许个人配置放宽安全底线。
 - **单一统一技能 × 四轨隔离（`skills/legal-advisor`）**：将司法诉讼/复议排版、行政查处固证、行政监督与非诉协调、以及人工把关提交流程整合为统一技能，所有渠道约束外置在声明式配置 `config/channels.json`。
 - **零凭据注入沙箱与受控代理（`agent_broker.py` + `broker_policy.py` + `trusted_files.py`）**：可选 `bubblewrap` 隔离模式，运行态模型无法直接读取账号密码与 Token，只能通过受控代理执行白名单只读检查或准备待确认草稿。
 - **代码层提交前 4 位确认码闸门（`approval_store.py` + `gate_check.py` + `browser_submit_guard.js`）**：
@@ -48,7 +50,12 @@
 | `PUSHPLUS_RELAY_INBOX_URL` / `PUSHPLUS_RELAY_INBOX_TOKEN` / `SMS_SILENT_INTERCEPT` | 可选：受保护短信转发收件箱（默认关闭静默拦截） |
 | `CAPTCHA_AUTO_SOLVE` / `SLIDER_AUTO_SOLVE` / `MODAL_VISION_RESOLVE` | 可选：人机验证与弹窗辅助开关（默认在 `config/channels.json` 关闭自动过码） |
 | `WATCHDOG_DEADMAN_URL` / `WATCHDOG_DEADMAN_TOKEN` | 可选：外部死人开关失联心跳上报 |
+| `ADVISOR_AGENT_RUNNER` / `ADVISOR_PLANNER_RUNNER` | 可选：切换底层运行时（`auto`/`agy`/`claude`/`codex`/`gemini`/`openai_compat`/`custom`）与只读规划器 |
+| `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL` | 可选：`openai_compat` 零 CLI 模式的 OpenAI 兼容接口地址、密钥与模型 |
+| `LEGAL_ADVISOR_PROFILE_DIR` | 可选：自定义本机个人定制目录（默认 `~/.config/legal-advisor/custom`） |
 | `ADVISOR_MODEL` | 可选：固定底层推理模型名称 |
+
+> 个人定制快速初始化：`python3 scripts/personal_profile.py --init --runner auto`（支持 `--validate` / `--show-profile`），运行时自检：`python3 scripts/agent_runners.py --check`，通用启动入口：`python3 scripts/telegram_bot_bridge.py --runner <type>`。详见 [docs/customization.md](docs/customization.md)。
 
 ## 统一测试与全仓零隐私审计
 
@@ -71,6 +78,8 @@ for t in \
   tests/test_auth_flows.py \
   tests/test_web_agent.py \
   tests/test_workflow_ops.py \
+  tests/test_personal_profile.py \
+  tests/test_agent_runners.py \
   tests/test_static_ast.py; do
   python3 "$t" || exit 1
 done

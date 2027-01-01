@@ -95,7 +95,8 @@ def install_public_url_guard(ctx) -> None:
 
 
 def private_dir():
-    return Path.home() / ".config/legal-advisor"
+    raw = str(os.environ.get("ADVISOR_CONFIG_DIR") or os.environ.get("LEGAL_ADVISOR_CONFIG_DIR") or "").strip()
+    return Path(raw).expanduser() if raw else (Path.home() / ".config/legal-advisor")
 
 
 def private_cwd():

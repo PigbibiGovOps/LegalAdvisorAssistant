@@ -57,6 +57,13 @@ AUDIT_SCAN_SUFFIXES = {
 def load_channel_config(config_path: Path | None = None) -> dict:
     path = config_path or DEFAULT_CONFIG_PATH
     if path.is_file():
+        if config_path is None:
+            try:
+                import personal_profile  # noqa: PLC0415
+
+                return personal_profile.load_merged_config("channels", path)
+            except Exception:
+                pass
         return json.loads(path.read_text(encoding="utf-8"))
     # Minimal fallback if invoked outside repo root
     return {

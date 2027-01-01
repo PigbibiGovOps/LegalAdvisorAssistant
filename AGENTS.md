@@ -8,7 +8,8 @@ Open-source legal workflow & case management assistant (`LegalAdvisorAssistant`)
 
 - Python 3.11+ (`scripts/`, `scripts/adapters/`, `tests/`)
 - Playwright Chromium persistent profiles & PyMuPDF / Pillow / python-docx
-- Official `agy` CLI single-window Telegram bridge + optional `systemd` user timers on Linux/macOS hosts
+- Pluggable agent/LLM runner layer (`scripts/agent_runners.py`: `agy`, `claude`, `codex`, `gemini`, `openai_compat`, `custom`) + single-window Telegram bridge (`scripts/telegram_bot_bridge.py` / `scripts/telegram_agy_bridge.py`) + optional `systemd` user timers on Linux/macOS hosts
+- Zero-fork personal customization overlay (`scripts/personal_profile.py`, `docs/customization.md`, `~/.config/legal-advisor/custom/`) with code-enforced safety invariants
 
 ## Layout
 
@@ -39,6 +40,8 @@ python3 tests/test_enhance_scan_pdf.py
 python3 tests/test_pdf_img_convert.py
 python3 tests/test_auth_flows.py
 python3 tests/test_web_agent.py
+python3 tests/test_personal_profile.py
+python3 tests/test_agent_runners.py
 python3 tests/test_static_ast.py
 python3 scripts/gate_check.py --channel skill-audit --skill-dir .
 ```

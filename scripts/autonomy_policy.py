@@ -144,7 +144,15 @@ def _load_json(path: Path) -> dict[str, Any]:
 
 def load_policy(path: Path | str | None = None) -> dict[str, Any]:
     policy_path = Path(path) if path else DEFAULT_POLICY_PATH
-    raw = _load_json(policy_path)
+    if path is None or os.environ.get("LEGAL_ADVISOR_PROFILE_DIR", "").strip():
+        try:
+            import personal_profile  # noqa: PLC0415
+
+            raw = personal_profile.load_merged_config("autonomy", policy_path)
+        except Exception:
+            raw = _load_json(policy_path)
+    else:
+        raw = _load_json(policy_path)
     merged: dict[str, Any] = {
         "version": 1,
         "enabled": False,

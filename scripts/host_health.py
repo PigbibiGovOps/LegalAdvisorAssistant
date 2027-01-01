@@ -58,6 +58,15 @@ def file_notice(key, told=()):
     return text + LISTS[key][2]
 
 
+def runner_health() -> dict:
+    try:
+        import agent_runners  # noqa: PLC0415
+
+        return agent_runners.create_runner().check_health()
+    except Exception as exc:
+        return {"ok": False, "runner_type": "unknown", "detail": str(exc)}
+
+
 def issues(now, host, binary, bridge, notify, dry_run):
     if dry_run:
         return {}

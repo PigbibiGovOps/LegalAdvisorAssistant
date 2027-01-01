@@ -1266,18 +1266,36 @@ def call_unified_json(
             or str(env.get("GEMINI_API_KEY") or env.get("CAPTCHA_GEMINI_API_KEY") or "").strip()
         )
         agy_budget = _agy_planner_budget(total_budget, has_fallback=has_fallback)
-        agy_res = call_agy_cli_json(
-            prompt,
-            image_path=image_path,
-            scenario=scenario,
-            model=gemini_model,
-            timeout_seconds=agy_budget,
-            env=env,
-            opener=opener,
-            diag_tag=diag_tag,
-        )
-        if isinstance(agy_res, dict):
-            return agy_res
+        planner = None
+        try:
+            import agent_runners  # noqa: PLC0415
+
+            planner = agent_runners.resolve_planner_runner(env=env)
+        except Exception:
+            planner = None
+        if planner is not None:
+            planner_res = planner.run_json(
+                prompt,
+                image_path=image_path,
+                timeout_seconds=agy_budget,
+                model_override=gemini_model or None,
+                opener=opener,
+            )
+            if isinstance(planner_res, dict):
+                return planner_res
+        else:
+            agy_res = call_agy_cli_json(
+                prompt,
+                image_path=image_path,
+                scenario=scenario,
+                model=gemini_model,
+                timeout_seconds=agy_budget,
+                env=env,
+                opener=opener,
+                diag_tag=diag_tag,
+            )
+            if isinstance(agy_res, dict):
+                return agy_res
 
     remaining = shared_deadline - time.monotonic()
     if remaining > 1.0:

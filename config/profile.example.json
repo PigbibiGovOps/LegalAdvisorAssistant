@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "description": "Personal adaptation overlay template. Initialize via `python3 scripts/personal_profile.py --init` outside the git repository (default: ~/.config/legal-advisor/custom/profile.json). Never store raw tokens, passwords, or secrets here; reference environment variable names via *_env fields only.",
+  "identity": {
+    "display_name": "Example User",
+    "locale": "zh-CN",
+    "timezone": "Asia/Shanghai"
+  },
+  "jurisdiction": {
+    "country": "CN",
+    "region_tags": [],
+    "default_petition_region": "",
+    "default_12345_region": ""
+  },
+  "paths": {
+    "cases_dir": "~/LegalCases",
+    "templates_dir": "",
+    "recordings_dir": ""
+  },
+  "agent_runner": {
+    "type": "auto",
+    "model": "",
+    "mode": "",
+    "planner_runner": {
+      "type": "auto",
+      "model": ""
+    },
+    "openai_compat": {
+      "base_url": "",
+      "api_key_env": "OPENAI_API_KEY",
+      "model": "gpt-4.1-mini",
+      "allow_insecure_localhost": false
+    }
+  },
+  "channels": {
+    "enabled": ["email", "court_online", "petition", "12315", "web_portal"],
+    "email_adapter": "womail",
+    "watch_flags": []
+  },
+  "schedule": {
+    "quiet_hours": {
+      "start": "22:00",
+      "end": "08:30"
+    },
+    "daily_watch_times": ["09:00", "17:30"]
+  },
+  "autonomy_preset": "conservative"
+}
