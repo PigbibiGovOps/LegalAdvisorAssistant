@@ -446,7 +446,7 @@ def timing(check):
         budget.ctl, budget.run = Mock(), Mock()
         later = guard.activate(budget, version)
         check("Ample forward budget runs the long sandbox round inline",
-              budget.end - budget.start == 300 and later is None and budget.run.call_args.args[-3:] == ("--agy", "42", "0"))
+              abs((budget.end - budget.start) - 300) < 1e-6 and later is None and budget.run.call_args.args[-3:] == ("--agy", "42", "0"))
         budget.end = time.monotonic()+100
         budget.run.reset_mock()
         later = guard.activate(budget, version)

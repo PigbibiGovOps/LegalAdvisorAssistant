@@ -239,5 +239,7 @@ def resumable(fn):
 
 
 def ack(update, answer, answers):
-    """Answer every callback immediately so Telegram's ~10s callback window never expires behind blocking I/O."""
-    return answer
+    """Answer every callback immediately (best-effort) so Telegram's ~10s callback window never expires behind blocking I/O."""
+    if not answer:
+        return None
+    return lambda *args: best_effort(answer, *args)

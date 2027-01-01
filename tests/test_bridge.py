@@ -2744,6 +2744,51 @@ def run_tests() -> None:
             and not after_ok54.get("interrupted_notice"),
             f"fail={after_fail54.get('interrupted_notice')}/{after_fail54.get('status')} delivered={delivered54!r} ok={after_ok54.get('interrupted_notice')}",
         )
+
+        # BR-55: Immediate callback acknowledgement must be best-effort so a failing answerCallbackQuery never aborts apr:cancel
+        st55 = aps.ApprovalStore(ws / "approvals_55")
+        rec55 = st55.create(
+            channel="womail",
+            target_label="示例机关55",
+            summary="测试回调容错",
+            payload={"to": ["test55@example.invalid"], "subject": "测试55", "body": "正文55"},
+            gate_report={"passed": True},
+        )
+        aid55 = rec55["approval_id"]
+        q55 = br.intake.Inbox({}, ws / "inbox_55.json", "1001", lambda x: x)
+        upd55 = {
+            "update_id": 5501,
+            "callback_query": {
+                "id": "cb-55-expired",
+                "data": f"apr:cancel:{aid55}",
+                "message": {"chat": {"id": 1001}, "message_id": 551},
+            },
+        }
+        q55.receive([upd55])
+        sent55: list[str] = []
+        ans_attempts55: list[tuple] = []
+
+        def _failing_answer55(*a):
+            ans_attempts55.append(a)
+            raise RuntimeError("Bad Request: query is too old")
+
+        br._callback(
+            upd55,
+            q55,
+            st55,
+            lambda _cid, text, *_, **__: sent55.append(text),
+            ws,
+            ac.AuthChallengeStore(ws / "ch_55.json"),
+            {"answer_cb_fn": _failing_answer55},
+        )
+        after55 = st55.get(aid55)
+        check(
+            "BR-55 takeover_jobs.ack 立即应答异常时 best_effort 兜底，不阻断 apr:cancel 执行",
+            len(ans_attempts55) == 1
+            and after55.get("status") == "CANCELLED"
+            and any("取消" in m for m in sent55),
+            f"attempts={ans_attempts55!r} status={after55.get('status')!r} sent={sent55!r}",
+        )
         import chat_login_checks
         chat_login_checks.run(ws, check)
         check_owner_replies(ws, shared_pdf, check)
