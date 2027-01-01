@@ -387,6 +387,25 @@ def _detect_side_border(
     return has_border, detected
 
 
+def _pillow_perspective_coeffs(dst_pts: np.ndarray, src_pts: np.ndarray) -> tuple[float, ...] | None:
+    """Solve 8 perspective transform coefficients mapping output dst_pts -> input src_pts."""
+    rows: list[list[float]] = []
+    rhs: list[float] = []
+    for (x, y), (X, Y) in zip(dst_pts, src_pts):
+        x, y, X, Y = float(x), float(y), float(X), float(Y)
+        rows.append([x, y, 1.0, 0.0, 0.0, 0.0, -X * x, -X * y])
+        rhs.append(X)
+        rows.append([0.0, 0.0, 0.0, x, y, 1.0, -Y * x, -Y * y])
+        rhs.append(Y)
+    try:
+        sol = np.linalg.solve(np.asarray(rows, dtype=np.float64), np.asarray(rhs, dtype=np.float64))
+    except np.linalg.LinAlgError:
+        return None
+    if not np.all(np.isfinite(sol)):
+        return None
+    return tuple(float(v) for v in sol)
+
+
 def trim_and_rectify_paper(img: Image.Image) -> tuple[Image.Image, dict[str, Any]]:
     """Trim frame-attached desk/kraft borders & rectify perspective without clipping text."""
     arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
@@ -461,21 +480,27 @@ def trim_and_rectify_paper(img: Image.Image) -> tuple[Image.Image, dict[str, Any
     if out_w < W * 0.65 or out_h < H * 0.65 or out_w > W * 1.12 or out_h > H * 1.12:
         return img, {"rectified": False, "reason": "bad_quad_size"}
 
+    dst = np.array([[0, 0], [out_w - 1, 0], [out_w - 1, out_h - 1], [0, out_h - 1]], dtype=np.float32)
     if cv2 is not None:
-        dst = np.array([[0, 0], [out_w - 1, 0], [out_w - 1, out_h - 1], [0, out_h - 1]], dtype=np.float32)
         M = cv2.getPerspectiveTransform(quad_full, dst)
         warped = cv2.warpPerspective(arr, M, (out_w, out_h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
         out_img = Image.fromarray(warped, mode="RGB")
         method = "perspective"
     else:
-        x0 = int(max(0, round(max(quad_full[0, 0], quad_full[3, 0])))) if has_left else 0
-        x1 = int(min(W, round(min(quad_full[1, 0], quad_full[2, 0])))) if has_right else W
-        y0 = int(max(0, round(max(quad_full[0, 1], quad_full[1, 1])))) if has_top else 0
-        y1 = int(min(H, round(min(quad_full[2, 1], quad_full[3, 1])))) if has_bot else H
-        if (x1 - x0) < W * 0.65 or (y1 - y0) < H * 0.65:
-            return img, {"rectified": False, "reason": "bad_crop_size"}
-        out_img = img.crop((x0, y0, x1, y1))
-        method = "pillow_crop"
+        # Preserve the full detected paper quadrilateral via Pillow's projective transform
+        # (with edge-replicated padding so corner sampling never introduces dark borders).
+        pad = 4
+        padded = np.pad(arr, ((pad, pad), (pad, pad), (0, 0)), mode="edge")
+        coeffs = _pillow_perspective_coeffs(dst, quad_full + float(pad))
+        if coeffs is None:
+            return img, {"rectified": False, "reason": "singular_quad"}
+        out_img = Image.fromarray(padded, mode="RGB").transform(
+            (out_w, out_h),
+            Image.Transform.PERSPECTIVE,
+            coeffs,
+            resample=Image.Resampling.BICUBIC,
+        )
+        method = "pillow_perspective"
 
     return out_img, {
         "rectified": True,

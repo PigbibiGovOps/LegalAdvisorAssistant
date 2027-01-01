@@ -114,6 +114,26 @@ def _make_tungsten_bordered_doc(path: Path) -> None:
     img.save(path, "JPEG", quality=92)
 
 
+def _make_sloped_top_doc(path: Path) -> None:
+    """Synthetic document with a sloping top desk border (y=18 on left -> y=66 on right)
+    and a red header marker inside the upper-left paper wedge (y=36..54) that an
+    inscribed rectangular crop would wrongly cut off."""
+    h, w = 600, 420
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    arr = np.full((h, w, 3), (218, 212, 198), dtype=np.uint8)
+    slope_y = 18.0 + 48.0 * (xx / float(w))
+    desk_mask = yy < slope_y
+    arr[desk_mask] = (82, 62, 48)
+    img = Image.fromarray(arr, mode="RGB")
+    draw = ImageDraw.Draw(img)
+    # Red stamp/header block in the upper-left wedge (y=38..56, strictly below slope_y~24..32 at x=40..120,
+    # yet ABOVE the right-side desk corner y=66!)
+    draw.rectangle([(42, 38), (118, 56)], fill=(205, 35, 35))
+    for y in range(110, 520, 28):
+        draw.line([(45, y), (370, y)], fill=(38, 38, 38), width=3)
+    img.save(path, "JPEG", quality=92)
+
+
 def run_tests() -> None:
     results: list[tuple[str, bool, str]] = []
 
@@ -230,23 +250,37 @@ def run_tests() -> None:
             f"crop={info_doc['crop']} bg={bg_med_rgb.round(1).tolist()} ink_p5={ink_dark_p5:.1f} red={red_cnt} blue={blue_cnt}",
         )
 
-        # SCAN-8: Explicit mode overrides + pure-Pillow/NumPy fallback when cv2 is unavailable
+        # SCAN-8: Explicit mode overrides + pure-Pillow/NumPy perspective fallback (preserves sloped paper wedges!)
+        sloped_doc = tmp / "IMG_SLOPED_0003.jpg"
+        _make_sloped_top_doc(sloped_doc)
         _, info_force_orig = esp.process_scan_image(bordered_doc, mode="original")
         _, info_force_doc = esp.process_scan_image(mail_generic, mode="document", deskew=False)
         with patch.object(esp, "cv2", None):
             _, info_pil_mail = esp.process_scan_image(mail_generic, mode="auto")
             proc_pil_doc, info_pil_doc = esp.process_scan_image(bordered_doc, mode="auto", deskew=False)
+            proc_pil_sloped, info_pil_sloped = esp.process_scan_image(sloped_doc, mode="auto", deskew=False)
         pil_arr = np.asarray(proc_pil_doc, dtype=np.float32)
         pil_bg = float(np.percentile(pil_arr.mean(axis=2), 75))
+        sloped_arr = np.asarray(proc_pil_sloped, dtype=np.float32)
+        # Upper-left red marker must survive perspective warp (not clipped by inscribed rectangle!)
+        sloped_top_red = int(
+            np.sum(
+                (sloped_arr[:90, :180, 0] - np.maximum(sloped_arr[:90, :180, 1], sloped_arr[:90, :180, 2])) > 55
+            )
+        )
         check(
-            "SCAN-8 显式original/document覆盖及无OpenCV纯Pillow回退路径正常",
+            "SCAN-8 显式覆盖、无OpenCV透视纠偏回退且保留斜边页顶文字区域",
             info_force_orig["applied_mode"] == "original"
             and info_force_doc["applied_mode"] == "photo"
             and info_pil_mail["applied_mode"] == "original"
             and info_pil_doc["applied_mode"] == "photo"
-            and info_pil_doc["crop"].get("method") == "pillow_crop"
-            and pil_bg >= 248.0,
-            f"force=({info_force_orig['applied_mode']},{info_force_doc['applied_mode']}) pil_crop={info_pil_doc['crop']} pil_bg={pil_bg:.1f}",
+            and info_pil_doc["crop"].get("method") == "pillow_perspective"
+            and pil_bg >= 248.0
+            and info_pil_sloped["crop"].get("method") == "pillow_perspective"
+            and info_pil_sloped["crop"].get("edges", {}).get("top") is True
+            and sloped_top_red >= 500,
+            f"force=({info_force_orig['applied_mode']},{info_force_doc['applied_mode']}) "
+            f"pil_crop={info_pil_doc['crop']} sloped_crop={info_pil_sloped['crop']} sloped_top_red={sloped_top_red}",
         )
 
         # SCAN-9: Mixed PDF combining landscape mailing photo + portrait legal document preserves per-page orientation & modes
