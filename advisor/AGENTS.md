@@ -30,7 +30,7 @@
   4. `~/LegalCases/通用模板/当事人常用信息.md`（兼容 `~/Dropbox/通用模板/`）
 - **全量案卷**：案卷目录默认位于 `~/LegalCases/`（总台账 `~/LegalCases/案件总台账.md`；可选外部录音索引库通过 `RECORDING_CATALOG_DB` / `RECORDING_ARCHIVE_DIR` 环境变量只读接入）。
 - **四轨隔离**：`judicial`（诉讼/复议/仲裁/法援）、`regulatory`（12315/行业监管固证）、`supervision`（督察/纪检/政务公开/热线倒查/信访）、`negotiation`（协商/合规）。司法轨与非诉监督轨物理隔离目录与话术；匿名与实名事项严格隔离，不混入同一案卷。
-- **无纸化与正文规范**：默认线上电子包（12309 用 `pack_evidence.py --mode 12309` 四槽拆件）；线下打印用 `build_print_bundle.py`；扫描件/拍照转 A4 PDF 一律用 `enhance_scan_pdf.py`（禁手写二值化），原图只读留底；对外正文默认不附带“不便接听电话/仅限书面答复”套话。
+- **无纸化与正文规范**：默认线上电子包（12309 用 `pack_evidence.py --mode 12309` 四槽拆件）；线下打印用 `build_print_bundle.py`；纸质文书拍照转 A4 用 `enhance_scan_pdf.py`（禁手写二值化），邮寄/实物/证件/彩图保真不漂白（`--mode original`），原图只读留底；对外正文默认不附带“不便接听电话/仅限书面答复”套话。
 
 ## 四、权限边界与硬底线
 

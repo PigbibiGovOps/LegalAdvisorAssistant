@@ -21,7 +21,7 @@
 - **法条核验、排版、打包与门禁**：
   - `law_check.py lookup <法名> <条号>`（也支持 `--law`/`--article`）｜`law_check.py check --doc <路径>`
   - `build_pleading.py --input <spec.json> --output-dir <目录> [--skip-pdf]`
-  - `pack_evidence.py`（`email`/`12388`/`12309`/`court_online`/`print`）｜`enhance_scan_pdf.py`｜`build_print_bundle.py`｜`pdf_img_convert.py`
+  - `pack_evidence.py`（`email`/`12388`/`12309`/`court_online`/`print`）｜`enhance_scan_pdf.py`（`--mode auto|document|original`）｜`build_print_bundle.py`｜`pdf_img_convert.py`
   - `gate_check.py --channel <judicial|web_portal|...> --doc <路径> [--attachment <路径>]`（改 skill 后用 `--channel skill-audit`）
 - **平台登录、巡查与待批（统一入口 `scripts/advisor_ops.py`）**：
   - 登录：`check-session` / `clear-session` / `login` / `web-login --channel <key> --url <url>` / `login-takeover`（8 类渠道 + 未知站 `web_portal`，政府 HTTPS 官方站可用本人手机号，其他新站等按钮授权）
