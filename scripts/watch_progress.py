@@ -166,9 +166,10 @@ _PUSHPLUS_RAW_LINK = re.compile(r"短信转发.*https?://(?:www\.)?pushplus\.plu
 _URL_TOKEN = re.compile(r"https?://\S+", re.I)
 _RAW_DOCKET = re.compile(r"[（(〔\[]20\d\d[）)〕\]][\u4e00-\u9fff]{1,6}\d{1,5}[\u4e00-\u9fff]{1,4}\d+号")
 _UNCLOSED_DOCKET_RE = re.compile(r"[（(〔\[]20\d\d[）)〕\]][\u4e00-\u9fff]{1,6}\d{1,5}[\u4e00-\u9fff]{1,4}\d*$")
+_COURT_SOURCE_RE = re.compile(r"人民法院|法院|12368|数字法庭|法院在线服务|司法送达")
 _COURT_REMINDER_MARKER_RE = re.compile(r"温馨提醒|友情提示")
 _COURT_DELIVERY_ACTION_RE = re.compile(
-    r"送达|文书|裁定书?|判决书?|调解书?|决定书?|通知书|传票|开庭|补正|补交|补充材料|举证|答辩|缴费|立案|受理|驳回|执行|听证|https?://"
+    r"送达|文书|裁定书?|判决书?|调解书?|决定书?|通知书|传票|开庭|补正|补交|补齐|补充材料|提交|举证|质证|答辩|缴费|交费|缴纳|立案|受理|驳回|执行|听证|签收|领取|查封|冻结|扣划|上诉|复议|起诉|撤诉|撤回|视为放弃|限期|逾期|截止|期限内|\d+\s*[个天日周月]|https?://"
 )
 _COURT_ACTUAL_DOC_RE = re.compile(r"送达|文书|裁定书?|判决书?|调解书?|决定书?|通知书|传票")
 _NESTED_COURT_HDR_RE = re.compile(r"^【[^】]{2,24}人民法院】\s*(?=[\u4e00-\u9fff]{2,20}人民法院)")
@@ -177,10 +178,10 @@ _MAIL_REPLY_PREFIX_RE = re.compile(r"^(?:(?:Re|Fwd|回复|转发)\s*[：:]\s*)+"
 
 
 def is_non_substantive_court_reminder(text: str) -> bool:
-    """True for courtesy or clipped court '温馨提醒' SMS with no docket, document, action, or URL."""
+    """True only for court courtesy or clipped '温馨提醒' SMS with no docket, document, duty, deadline, or URL."""
     raw = " ".join(str(text or "").split())
     body = _PUSHPLUS_ENVELOPE.sub("", raw).strip() or raw
-    if not body or not _COURT_REMINDER_MARKER_RE.search(body):
+    if not body or not _COURT_SOURCE_RE.search(body) or not _COURT_REMINDER_MARKER_RE.search(body):
         return False
     if _RAW_DOCKET.search(body) or _COURT_DELIVERY_ACTION_RE.search(body):
         return False

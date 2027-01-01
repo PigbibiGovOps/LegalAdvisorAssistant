@@ -387,18 +387,55 @@ def run_tests() -> None:
             track="judicial",
             stage="awaiting_reply",
         )
-        ux1_store.add_evidence(
+        ux1_store.add_event(
             "active-archived-exec",
-            evidence_id="ev_9999",
-            path=str(tmp / "exec_9999.pdf"),
-            sha256="b" * 64,
+            event_type="court_delivery",
+            summary="已代签收归档：（2026）示0304执9999号执行裁定书",
+            source="court_online",
+            at="2026-12-29T09:00:00+08:00",
+        )
+        ux1_store.create(
+            case_id="active-stale-exec",
+            title="民事执行 · （2026）示0304执7777号 · 诉某丙侵权执行",
+            track="judicial",
+            stage="awaiting_reply",
+        )
+        ux1_store.add_event(
+            "active-stale-exec",
+            event_type="court_delivery",
+            summary="已代签收归档：（2026）示0304执7777号执行裁定书",
+            source="court_online",
+            at="2026-01-10T10:00:00+08:00",
+        )
+        ux1_store.add_evidence(
+            "active-stale-exec",
+            evidence_id="ev_7777",
+            path=str(tmp / "2026-01-10_exec_7777.pdf"),
+            sha256="c" * 64,
             size=512,
             kind="pdf",
-            label="示例区人民法院执行裁定书（2026）示0304执9999号",
+            label="2026-01-10 示例区人民法院执行裁定书（2026）示0304执7777号",
         )
         active_arch_chk = mpr_mod.check_local_court_archive(
             "【示例市中级人民法院】示例区人民法院温馨提醒:您在“示例数字法庭”小程序收到的（2026）示0304执9999号的裁定书等送达文书已超2小时未查看，请及时登录查看。",
             case_store=ux1_store,
+            reference_date="2026-12-29",
+        )
+        stale_arch_chk = mpr_mod.check_local_court_archive(
+            "【示例市中级人民法院】示例区人民法院温馨提醒:您在“示例数字法庭”小程序收到的（2026）示0304执7777号的裁定书等送达文书已超2小时未查看，请及时登录查看。",
+            case_store=ux1_store,
+            reference_date="2026-12-29",
+        )
+        newer_date_chk = mpr_mod.check_local_court_archive(
+            "【示例市中级人民法院】示例区人民法院温馨提醒:您在“示例数字法庭”小程序收到的12月31日（2026）示0304执9999号的裁定书已超2小时未查看，请及时登录查看。",
+            case_store=ux1_store,
+            reference_date="2026-12-31",
+        )
+        non_court_duty_keep = not wprog_mod.is_non_substantive_court_reminder(
+            "【行政复议中心】温馨提醒：请在7日内提交申请表，逾期视为放弃。"
+        )
+        court_duty_keep = not wprog_mod.is_non_substantive_court_reminder(
+            "【示例区人民法院】温馨提醒：请在7日内提交申请表，逾期视为放弃。"
         )
         filtered_sms, _ = dw.filter_legal_sms_messages(
             [
@@ -411,6 +448,10 @@ def run_tests() -> None:
                     "text": "【示例市中级人民法院】示例区人民法院温馨提醒：假期暂停对外接待。",
                 },
                 {
+                    "receivedAtMs": 4500,
+                    "text": "【行政复议中心】温馨提醒：请在7日内提交申请表，逾期视为放弃。",
+                },
+                {
                     "receivedAtMs": 5000,
                     "text": "【示例市中级人民法院】示例区人民法院温馨提醒:您在“示例数字法庭”小程序收到的（2026）示0305民初88888号的裁定书已送达，请登录查看。",
                 },
@@ -420,6 +461,7 @@ def run_tests() -> None:
         sda_cands, _, _ = sda_mod.filter_candidate_sms(
             [
                 {"receivedAtMs": 3000, "text": "【示例市中级人民法院】示例区人民法院温馨提醒:"},
+                {"receivedAtMs": 3500, "text": "【行政复议中心】温馨提醒：请在7日内提交申请表，逾期视为放弃。"},
                 {
                     "receivedAtMs": 4000,
                     "text": "【示例市中级人民法院】示例区人民法院温馨提醒:您在“示例数字法庭”小程序收到的（2026）示0305民初88888号的裁定书已送达，请登录查看。",
@@ -504,16 +546,21 @@ def run_tests() -> None:
             text_blob="示例省示例市中级人民法院 张某诉示例区人民政府行政复议",
         )
         check(
-            "UX-P1 截断PushPlus短信与已归档在办催看自动消项、纯温馨提醒过滤、双法院冒号清洗、已结案不推荐按钮且按钮保留核心案名",
+            "UX-P1 截断PushPlus短信与近期已归档催看自动消项、旧归档不误抑新裁定、非法院及含限期义务提醒保留、双法院冒号清洗与按钮优化",
             active_arch_chk.get("status") == "ALREADY_ARCHIVED"
-            and len(filtered_sms) == 1
-            and "88888号" in filtered_sms[0]["preview"]
-            and len(sda_cands) == 1
+            and stale_arch_chk.get("status") == "MINIPROGRAM_ONLY_NEEDS_EXPORT"
+            and newer_date_chk.get("status") == "MINIPROGRAM_ONLY_NEEDS_EXPORT"
+            and non_court_duty_keep
+            and court_duty_keep
+            and len(filtered_sms) == 2
+            and any("提交申请表" in item["preview"] for item in filtered_sms)
+            and any("88888号" in item["preview"] for item in filtered_sms)
+            and len(sda_cands) == 2
             and remaining_keys == ["item_04"]
             and "item_01" in loaded_sms_ns["ingested_case_event_keys"]
             and "item_02" in loaded_sms_ns["ingested_case_event_keys"]
             and "item_03" in loaded_sms_ns["ingested_case_event_keys"]
-            and len(ux1_store.get("active-archived-exec")["events"]) == 1
+            and len(ux1_store.get("active-archived-exec")["events"]) == 2
             and loaded_sms_ns["triage"][0]["suggested_case_id"] is None
             and cleaned_nested == "示例省示例市甲区人民法院温馨提醒"
             and ":" not in cleaned_nested

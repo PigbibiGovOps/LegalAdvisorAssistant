@@ -497,7 +497,7 @@ def filter_legal_sms_messages(messages: list[dict[str, Any]], *, since_ms: int) 
             continue
         if (
             ("人民法院" in text or "12368" in f"{source} {text}")
-            and mpr.check_local_court_archive(text).get("status") in {"ALREADY_ARCHIVED_CLOSED", "ALREADY_ARCHIVED"}
+            and mpr.check_local_court_archive(text, reference_date=ts or None).get("status") in {"ALREADY_ARCHIVED_CLOSED", "ALREADY_ARCHIVED"}
         ):
             continue
         clean_body = quiet.court_sms.strip_forward_envelope(text)

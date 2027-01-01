@@ -142,7 +142,7 @@ def filter_candidate_sms(
             continue
         if (
             ("人民法院" in text or "12368" in f"{sender} {text}")
-            and mpr.check_local_court_archive(text).get("status") in {"ALREADY_ARCHIVED_CLOSED", "ALREADY_ARCHIVED"}
+            and mpr.check_local_court_archive(text, reference_date=ts or None).get("status") in {"ALREADY_ARCHIVED_CLOSED", "ALREADY_ARCHIVED"}
         ):
             continue
         compact = _candidate_text(text, receipts)

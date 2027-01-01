@@ -541,7 +541,11 @@ def ingest_watch_events(
         raw_txt = str(entry.get("raw_summary") or entry.get("summary") or "")
         if progress.is_truncated_pushplus_sms(entry) or progress.is_non_substantive_court_reminder(raw_txt):
             return True
-        if _mpr is not None and _mpr.check_local_court_archive(raw_txt, case_store=case_store).get("status") in {
+        if _mpr is not None and _mpr.check_local_court_archive(
+            raw_txt,
+            case_store=case_store,
+            reference_date=entry.get("event_date") or entry.get("first_seen") or ref_day,
+        ).get("status") in {
             "ALREADY_ARCHIVED_CLOSED",
             "ALREADY_ARCHIVED",
         }:
