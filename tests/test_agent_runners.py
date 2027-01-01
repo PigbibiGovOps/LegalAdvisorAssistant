@@ -351,14 +351,31 @@ def run_tests() -> None:
             f"agy={pl_default_agy} off={pl_off} cl={pl_claude} oai={pl_explicit_oai}",
         )
 
-        # AR-12: telegram_bot_bridge._extract_wrapper_flags
-        rn, pd, rest = tbb._extract_wrapper_flags(
-            ["--runner", "claude", "--profile-dir=/tmp/my-prof", "--workspace", "/tmp/ws", "--runner=codex"]
+        # AR-12: telegram_bot_bridge._extract_wrapper_flags parses all documented CLI flags
+        flags12, rest12 = tbb._extract_wrapper_flags(
+            [
+                "--runner",
+                "claude",
+                "--profile-dir=/tmp/my-prof",
+                "--workspace",
+                "/tmp/ws",
+                "--model=o4-mini",
+                "--mode",
+                "agent",
+                "--runner=codex",
+                "--extra",
+                "1",
+            ]
         )
         check(
-            "AR-12 telegram_bot_bridge 参数提取正确分离 --runner/--profile-dir 并透传其余参数",
-            rn == "codex" and pd == "/tmp/my-prof" and rest == ["--workspace", "/tmp/ws"],
-            f"rn={rn} pd={pd} rest={rest}",
+            "AR-12 telegram_bot_bridge 参数提取正确分离 --runner/--profile-dir/--model/--workspace/--mode 并透传其余参数",
+            flags12["runner"] == "codex"
+            and flags12["profile_dir"] == "/tmp/my-prof"
+            and flags12["workspace"] == "/tmp/ws"
+            and flags12["model"] == "o4-mini"
+            and flags12["mode"] == "agent"
+            and rest12 == ["--extra", "1"],
+            f"flags={flags12} rest={rest12}",
         )
 
         # AR-13: End-to-end wiring — telegram_agy_bridge uses ClaudeCodeRunner + injects SOUL.local.md overlay
@@ -446,6 +463,123 @@ def run_tests() -> None:
             and cap_res == {"code": "1234"}
             and mock_gw.called,
             f"plan={plan_res} hits={planner_hits} cap={cap_res}",
+        )
+
+        # AR-15: End-to-end HTTP runner (openai_compat) through telegram_agy_bridge decodes JSON envelope & preserves session across turns
+        ws15 = tmp_path / "ws_15"
+        ws15.mkdir()
+        cfg15 = tmp_path / "cfg_15"
+        sent15: list[tuple[str, str]] = []
+        oai_payloads15: list[dict] = []
+
+        def _fake_oai_bridge_open(req, timeout=30):
+            body = json.loads(req.data.decode("utf-8"))
+            oai_payloads15.append(body)
+            return _FakeHttpResponse(
+                {"choices": [{"message": {"content": f"纯文本答复第{len(oai_payloads15)}轮"}}]}
+            )
+
+        env15 = {
+            "ADVISOR_AGENT_RUNNER": "openai_compat",
+            "ADVISOR_CONFIG_DIR": str(cfg15),
+            "OPENAI_BASE_URL": "https://bridge-oai.example.invalid/v1",
+            "OPENAI_API_KEY": "sk-bridge-test",
+            "OPENAI_MODEL": "gpt-4.1-mini",
+        }
+        with patch.dict(os.environ, env15, clear=False), patch.object(
+            ar.urllib.request, "urlopen", side_effect=_fake_oai_bridge_open
+        ):
+            st15 = br.handle_message_batch(
+                messages=[{"chat": {"id": 9002}, "text": "第一轮案情咨询", "message_id": 21}],
+                allowed_chat_id="9002",
+                state={},
+                workspace=ws15,
+                agy_bin="/fake/agy",
+                model="gpt-4.1-mini",
+                mode=None,
+                send_text_fn=lambda cid, txt: sent15.append((cid, txt)),
+                extra_dirs=[],
+            )
+            cid_turn1 = st15.get("conversation_id")
+            st15 = br.handle_message_batch(
+                messages=[{"chat": {"id": 9002}, "text": "第二轮继续追问", "message_id": 22}],
+                allowed_chat_id="9002",
+                state=st15,
+                workspace=ws15,
+                agy_bin="/fake/agy",
+                model="gpt-4.1-mini",
+                mode=None,
+                send_text_fn=lambda cid, txt: sent15.append((cid, txt)),
+                extra_dirs=[],
+            )
+        turn2_roles = [m.get("role") for m in oai_payloads15[1]["messages"]] if len(oai_payloads15) == 2 else []
+        check(
+            "AR-15 telegram_agy_bridge + OpenAICompatRunner 正确解包回复纯文本（非原始 JSON）并跨轮持久化 conversation_id 与历史",
+            len(sent15) == 2
+            and sent15[0][1] == "纯文本答复第1轮"
+            and sent15[1][1] == "纯文本答复第2轮"
+            and not sent15[0][1].lstrip().startswith("{")
+            and bool(cid_turn1)
+            and st15.get("conversation_id") == cid_turn1
+            and "assistant" in turn2_roles,
+            f"sent={sent15} cid1={cid_turn1} cid2={st15.get('conversation_id')} roles2={turn2_roles}",
+        )
+
+        # AR-16: telegram_bot_bridge.main exports --runner/--profile-dir/--model/--workspace/--mode before bridge.main()
+        captured_env16: dict[str, str] = {}
+        captured_argv16: list[str] = []
+
+        def _fake_bridge_main() -> int:
+            for k in (
+                "ADVISOR_AGENT_RUNNER",
+                "LEGAL_ADVISOR_PROFILE_DIR",
+                "ADVISOR_MODEL",
+                "ADVISOR_WORKSPACE",
+                "ADVISOR_MODE",
+                "ADVISOR_AGY_MODE",
+            ):
+                captured_env16[k] = os.environ.get(k, "")
+            captured_argv16.extend(sys.argv[1:])
+            return 0
+
+        with patch.dict(os.environ, {}, clear=False):
+            for k in (
+                "ADVISOR_AGENT_RUNNER",
+                "LEGAL_ADVISOR_PROFILE_DIR",
+                "ADVISOR_MODEL",
+                "ADVISOR_WORKSPACE",
+                "ADVISOR_MODE",
+                "ADVISOR_AGY_MODE",
+            ):
+                os.environ.pop(k, None)
+            with patch.object(br, "main", side_effect=_fake_bridge_main):
+                rc16 = tbb.main(
+                    [
+                        "--runner",
+                        "codex",
+                        "--profile-dir",
+                        "/tmp/p16",
+                        "--model",
+                        "o4-mini",
+                        "--workspace",
+                        "/tmp/ws16",
+                        "--mode",
+                        "plan",
+                    ]
+                )
+        check(
+            "AR-16 telegram_bot_bridge.main 将 --runner/--profile-dir/--model/--workspace/--mode 导出为环境变量再启动 bridge",
+            rc16 == 0
+            and captured_env16 == {
+                "ADVISOR_AGENT_RUNNER": "codex",
+                "LEGAL_ADVISOR_PROFILE_DIR": "/tmp/p16",
+                "ADVISOR_MODEL": "o4-mini",
+                "ADVISOR_WORKSPACE": "/tmp/ws16",
+                "ADVISOR_MODE": "plan",
+                "ADVISOR_AGY_MODE": "plan",
+            }
+            and captured_argv16 == [],
+            f"rc={rc16} env={captured_env16} argv={captured_argv16}",
         )
 
     passed = sum(1 for _, ok, _ in results if ok)

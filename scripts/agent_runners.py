@@ -806,6 +806,19 @@ class OpenAICompatRunner(AgentRunner):
                         return "\n".join(p for p in parts if p).strip()
         return ""
 
+    def parse_output(self, stdout: str, stderr: str = "", rc: int = 0) -> RunnerTurnResult:
+        obj = _extract_json_dict(stdout)
+        if isinstance(obj, dict) and any(k in obj for k in ("response", "conversation_id", "session_id")):
+            raw_reply = obj.get("response")
+            reply = (
+                raw_reply.strip()
+                if isinstance(raw_reply, str)
+                else _extract_json_value(obj, ("result", "text", "message", "output"))
+            )
+            cid = _extract_json_value(obj, ("conversation_id", "session_id")) or None
+            return RunnerTurnResult(rc=rc, reply=reply, session_id=cid, raw_stdout=stdout, stderr=stderr)
+        return RunnerTurnResult(rc=rc, reply=(stdout or "").strip(), session_id=None, raw_stdout=stdout, stderr=stderr)
+
     def run_turn(
         self,
         prompt: str,

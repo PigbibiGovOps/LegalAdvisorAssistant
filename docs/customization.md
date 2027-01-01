@@ -52,7 +52,7 @@ python3 scripts/personal_profile.py --init --runner claude
 ├── SOUL.local.md             # （可选）个人称呼、回复语气与篇幅偏好
 ├── AGENTS.local.md           # （可选）个人办案规则、常用管辖地区与优先级约定
 ├── TOOLS.local.md            # （可选）本机工具与私有目录补充说明
-├── autonomy.local.json       # （可选）二级自动跟进白名单/每日限额微调
+├── autonomy.local.json       # （可选）仅可收紧二级自动跟进范围/限额/截止日期
 ├── portal_logins.local.json  # （可选）追加你所在地区的政务平台登录规则
 ├── channels.local.json       # （可选）调整启用渠道与渠道元数据
 ├── skills/<name>/SKILL.md    # （可选）自动发现的个人扩展技能
@@ -66,8 +66,10 @@ python3 scripts/personal_profile.py --init --runner claude
 
 ```json
 {
-  "allowed_recipient_domains": {
-    "__append__": ["example.gov.cn"]
+  "jurisdiction": {
+    "region_tags": {
+      "__append__": ["示例省", "示例市"]
+    }
   }
 }
 ```
@@ -83,7 +85,7 @@ python3 scripts/personal_profile.py --validate
 
 无论你在 `*.local.json` 或 `*.local.md` 中如何定制，代码层始终硬性锁定以下不变量：
 
-1. **禁止关闭四位确认码闸门**：`autonomy.local.json` 不得设置 `require_approval_store: false`、`bypass_approval_store`、`allow_tier1_auto` 等字段，也不得移除基线 `hard_blocked_actions` 与 `tier1_forbidden_keywords`。
+1. **禁止放宽授权边界或关闭四位确认码闸门**：`autonomy.local.json` 只能收紧基线 `autonomy.json` 已授权的范围，不得设置 `require_approval_store: false`、`bypass_approval_store`、`allow_tier1_auto` 等字段，不得移除基线 `hard_blocked_actions` / `tier1_forbidden_keywords`，也不得提高 `max_per_day`、延长 `trial_until`、提前 `petition_evening_after` 或新增未授权的渠道/动作/收件域名。
 2. **禁止在 JSON 配置中写明文密钥**：`--validate` 会拦截任何明文 `token` / `secret` / `password` / `api_key` 字段，只允许通过 `*_env`（如 `"api_key_env": "OPENAI_API_KEY"`）引用环境变量名。
 3. **禁止不安全站点来源**：`portal_logins.local.json` 新增站点必须为 `https://` 且不得使用裸顶级通配符（如 `https://*.gov.cn`）。
 4. **受保护司法渠道强制审批**：`channels.local.json` 不得关闭法院、12309、12388 等一级渠道的审批要求。

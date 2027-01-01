@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import datetime as dt
 import ipaddress
 import json
 import os
@@ -206,6 +207,54 @@ def _is_valid_https_origin_rule(entry: Any) -> bool:
     return True
 
 
+def _parse_iso_date(value: Any) -> dt.date | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        return dt.date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def _parse_hhmm_tuple(value: Any) -> tuple[int, int] | None:
+    m = _HHMM_RE.match(str(value or "").strip())
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2))
+
+
+def _normalize_policy_list(value: Any, *, lower: bool = False) -> list[str]:
+    if isinstance(value, str):
+        raw_items = value.split(",")
+    elif isinstance(value, (list, tuple, set)):
+        raw_items = list(value)
+    else:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        txt = str(item or "").strip()
+        if not txt:
+            continue
+        norm = txt.lower().lstrip(".") if lower else txt
+        if norm not in seen:
+            seen.add(norm)
+            out.append(txt.lower() if lower else txt)
+    return out
+
+
+def _domain_within_base(candidate: str, base_domains: list[str]) -> bool:
+    cand = candidate.strip().lower().lstrip(".")
+    if not cand:
+        return False
+    for base in base_domains:
+        b = base.strip().lower().lstrip(".")
+        if b and (cand == b or cand.endswith("." + b)):
+            return True
+    return False
+
+
 def enforce_safety_invariants(
     config_name: str,
     merged: dict[str, Any],
@@ -231,6 +280,81 @@ def enforce_safety_invariants(
                         if item not in combined:
                             combined.append(item)
                 out[lock_list_key] = combined
+
+        # Overlays may only tighten (never widen) authorized autonomy bounds from base policy.
+        for opt_in_bool in (
+            "enabled",
+            "allow_attachments",
+            "allow_cc_bcc",
+            "allow_case_verified_mailboxes",
+            "allow_brokered_tier2",
+        ):
+            if opt_in_bool in base_dict or opt_in_bool in out:
+                base_allowed = bool(base_dict.get(opt_in_bool, False))
+                out[opt_in_bool] = bool(out.get(opt_in_bool, False)) and base_allowed
+
+        if "require_prior_recipient" in base_dict or "require_prior_recipient" in out:
+            if bool(base_dict.get("require_prior_recipient", True)):
+                out["require_prior_recipient"] = True
+
+        if "max_per_day" in base_dict or "max_per_day" in out:
+            base_raw = base_dict.get("max_per_day", 0)
+            try:
+                base_limit = 0 if isinstance(base_raw, bool) else max(0, int(base_raw))
+            except (TypeError, ValueError):
+                base_limit = 0
+            cur_raw = out.get("max_per_day", base_limit)
+            try:
+                cur_limit = base_limit if isinstance(cur_raw, bool) else int(cur_raw)
+            except (TypeError, ValueError):
+                cur_limit = base_limit
+            out["max_per_day"] = max(0, min(cur_limit, base_limit))
+
+        if "trial_until" in base_dict or "trial_until" in out:
+            base_date = _parse_iso_date(base_dict.get("trial_until"))
+            if base_date is None:
+                out["trial_until"] = ""
+            else:
+                raw_cur = str(out.get("trial_until") or "").strip()
+                if not raw_cur:
+                    out["trial_until"] = ""
+                else:
+                    cur_date = _parse_iso_date(raw_cur)
+                    if cur_date is None or cur_date > base_date:
+                        out["trial_until"] = base_date.isoformat()
+                    else:
+                        out["trial_until"] = cur_date.isoformat()
+
+        if "petition_evening_after" in base_dict or "petition_evening_after" in out:
+            base_hm = _parse_hhmm_tuple(base_dict.get("petition_evening_after")) or (20, 30)
+            floor_hm = max((20, 30), base_hm)
+            cur_hm = _parse_hhmm_tuple(out.get("petition_evening_after"))
+            eff_hm = floor_hm if (cur_hm is None or cur_hm < floor_hm) else cur_hm
+            out["petition_evening_after"] = f"{eff_hm[0]:02d}:{eff_hm[1]:02d}"
+
+        for exact_list_key, is_lower in (
+            ("channels", False),
+            ("actions", False),
+            ("verified_prior_recipients", True),
+        ):
+            if exact_list_key in base_dict or exact_list_key in out:
+                base_allowed = _normalize_policy_list(base_dict.get(exact_list_key), lower=is_lower)
+                base_set = set(base_allowed)
+                cur_items = _normalize_policy_list(out.get(exact_list_key), lower=is_lower)
+                out[exact_list_key] = [item for item in cur_items if item in base_set]
+
+        if "allowed_recipient_domains" in base_dict or "allowed_recipient_domains" in out:
+            base_domains = _normalize_policy_list(base_dict.get("allowed_recipient_domains"), lower=True)
+            cur_domains = _normalize_policy_list(out.get("allowed_recipient_domains"), lower=True)
+            out["allowed_recipient_domains"] = [
+                dom for dom in cur_domains if _domain_within_base(dom, base_domains)
+            ]
+
+        if "templates" in out:
+            if "templates" in base_dict:
+                out["templates"] = copy.deepcopy(base_dict["templates"])
+            else:
+                out.pop("templates", None)
 
     elif stem == "portal_logins":
         base_sites = base_dict.get("credential_sites") if isinstance(base_dict.get("credential_sites"), dict) else {}

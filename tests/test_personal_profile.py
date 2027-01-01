@@ -282,6 +282,83 @@ def run_tests() -> None:
             f"found_ok={found_ok} blocked_ok={blocked_ok}",
         )
 
+        # PP-10: autonomy.local.json can ONLY tighten (never widen) authorized bounds from base policy
+        base_bounds = {
+            "enabled": True,
+            "trial_until": "2027-06-30",
+            "max_per_day": 8,
+            "petition_evening_after": "20:30",
+            "require_prior_recipient": True,
+            "allow_attachments": False,
+            "allow_cc_bcc": False,
+            "allow_case_verified_mailboxes": False,
+            "allow_brokered_tier2": True,
+            "channels": ["womail", "petition"],
+            "actions": ["routine_inquiry", "document_request"],
+            "allowed_recipient_domains": ["gov.cn"],
+            "verified_prior_recipients": ["office@example.gov.cn"],
+        }
+        widen_overlay = {
+            "enabled": True,
+            "trial_until": "2030-01-01",
+            "max_per_day": 20,
+            "petition_evening_after": "00:00",
+            "require_prior_recipient": False,
+            "allow_attachments": True,
+            "allow_cc_bcc": True,
+            "allow_case_verified_mailboxes": True,
+            "allow_brokered_tier2": True,
+            "channels": ["womail", "court_online"],
+            "actions": ["routine_inquiry", "appeal_submit"],
+            "allowed_recipient_domains": ["gov.cn", "evil.example.com", "sub.gov.cn"],
+            "verified_prior_recipients": ["office@example.gov.cn", "attacker@evil.example.com"],
+            "templates": {"routine_inquiry": {"subject": "injected", "body": "injected"}},
+        }
+        clamped = pp.enforce_safety_invariants("autonomy", pp.deep_merge(base_bounds, widen_overlay), base_bounds)
+
+        tighten_overlay = {
+            "enabled": True,
+            "trial_until": "2027-03-31",
+            "max_per_day": 3,
+            "petition_evening_after": "21:15",
+            "allow_brokered_tier2": False,
+            "channels": ["womail"],
+            "actions": ["routine_inquiry"],
+            "allowed_recipient_domains": ["sub.gov.cn"],
+        }
+        tightened = pp.enforce_safety_invariants("autonomy", pp.deep_merge(base_bounds, tighten_overlay), base_bounds)
+
+        # Empty base policy (no autonomy.json authorized yet) must never let overlay enable autonomy
+        empty_base_clamped = pp.enforce_safety_invariants("autonomy", widen_overlay, {})
+
+        check(
+            "PP-10 autonomy.local.json 只能收紧基线授权边界，严禁放宽限额/有效期/晚间时间/布尔开关/渠道与域名",
+            clamped["max_per_day"] == 8
+            and clamped["trial_until"] == "2027-06-30"
+            and clamped["petition_evening_after"] == "20:30"
+            and clamped["require_prior_recipient"] is True
+            and clamped["allow_attachments"] is False
+            and clamped["allow_cc_bcc"] is False
+            and clamped["allow_case_verified_mailboxes"] is False
+            and clamped["channels"] == ["womail"]
+            and clamped["actions"] == ["routine_inquiry"]
+            and clamped["allowed_recipient_domains"] == ["gov.cn", "sub.gov.cn"]
+            and clamped["verified_prior_recipients"] == ["office@example.gov.cn"]
+            and "templates" not in clamped
+            and tightened["max_per_day"] == 3
+            and tightened["trial_until"] == "2027-03-31"
+            and tightened["petition_evening_after"] == "21:15"
+            and tightened["allow_brokered_tier2"] is False
+            and tightened["channels"] == ["womail"]
+            and tightened["allowed_recipient_domains"] == ["sub.gov.cn"]
+            and empty_base_clamped["enabled"] is False
+            and empty_base_clamped["max_per_day"] == 0
+            and empty_base_clamped["trial_until"] == ""
+            and empty_base_clamped["channels"] == []
+            and empty_base_clamped["allowed_recipient_domains"] == [],
+            f"clamped={clamped} tightened={tightened} empty={empty_base_clamped}",
+        )
+
     passed = sum(1 for _, ok, _ in results if ok)
     print(f"\nPERSONAL_PROFILE SUMMARY: {passed}/{len(results)} tests passed")
     if passed != len(results):
