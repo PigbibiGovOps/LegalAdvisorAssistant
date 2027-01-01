@@ -230,13 +230,10 @@ def check_local_court_archive(
         )
         doc_stem = doc_kind.removesuffix("书")
         has_archived_doc = bool(doc_stem and doc_stem in evidence_blob)
-        if (
-            _COURT_UNREAD_NAG_RE.search(raw)
-            and has_archived_doc
-            and str(matched_case.get("stage") or "").lower() == "closed"
-        ):
+        if _COURT_UNREAD_NAG_RE.search(raw) and has_archived_doc:
+            is_closed = str(matched_case.get("stage") or "").lower() == "closed"
             return {
-                "status": "ALREADY_ARCHIVED_CLOSED",
+                "status": "ALREADY_ARCHIVED_CLOSED" if is_closed else "ALREADY_ARCHIVED",
                 "case_id": str(matched_case.get("case_id") or ""),
                 "court": court_name,
                 "docket": docket,

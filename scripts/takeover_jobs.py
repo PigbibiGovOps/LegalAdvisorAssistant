@@ -239,6 +239,6 @@ def resumable(fn):
 
 
 def ack(update, answer, answers):
-    if not answer or update["callback_query"].get("data", "").startswith("control:phone:"):
+    if not answer or update["callback_query"].get("data", "").startswith(("control:phone:", "triage:")):
         return answer
     return lambda *args: answers.append(args)

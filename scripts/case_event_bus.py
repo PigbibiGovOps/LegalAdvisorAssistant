@@ -530,13 +530,48 @@ def ingest_watch_events(
     silent_case_ids = {str(c.get("case_id") or "") for c in cases if c.get("silent_autonomy")}
     items = submission_index.watch_index(preview=dry_run)
     run = watch_matching.prepare(state, cases, dry_run)
+    try:
+        import muse_portal_reader as _mpr
+    except Exception:
+        _mpr = None
+
+    def _is_redundant_sms_event(entry: dict[str, Any]) -> bool:
+        if entry.get("source") != "sms":
+            return False
+        raw_txt = str(entry.get("raw_summary") or entry.get("summary") or "")
+        if progress.is_truncated_pushplus_sms(entry) or progress.is_non_substantive_court_reminder(raw_txt):
+            return True
+        if _mpr is not None and _mpr.check_local_court_archive(raw_txt, case_store=case_store).get("status") in {
+            "ALREADY_ARCHIVED_CLOSED",
+            "ALREADY_ARCHIVED",
+        }:
+            return True
+        return False
+
     triage = list_triage(state).copy()
+    if not dry_run:
+        kept_triage = []
+        for entry in triage:
+            if _is_redundant_sms_event(entry):
+                ek = _key(entry)
+                if ek and ek not in seen_set:
+                    seen_set.add(ek)
+                    seen_list.append(ek)
+                if isinstance(state.get("matching_attempts"), dict):
+                    state["matching_attempts"].pop(ek, None)
+                continue
+            kept_triage.append(entry)
+        triage = kept_triage
     triaged = set(map(_key, triage))
     pending = state.get("retry_case_events", [])
     previously_failed = set(map(_key, pending))
     for ev in _incoming(events, pending):
         key = ev["event_key"]
         if key in seen_set or key in triaged or key in retry:
+            continue
+        if _is_redundant_sms_event(ev):
+            seen_set.add(key)
+            seen_list.append(key)
             continue
         if "deadline" not in ev:
             _event_dates(ev, ref_day)
@@ -576,6 +611,10 @@ def ingest_watch_events(
 
     if not dry_run:
         affected_case_ids.update(_finish_matches(case_store, cases, state, items, run, triage, retry))
+        closed_ids = {str(c.get("case_id") or "") for c in cases if str(c.get("stage") or "").lower() == "closed"}
+        for entry in triage:
+            if entry.get("suggested_case_id") in closed_ids:
+                entry["suggested_case_id"] = None
         state.update(ingested_case_event_keys=seen_list[-300:], triage=triage, retry_case_events=list(retry.values()))
 
     return {

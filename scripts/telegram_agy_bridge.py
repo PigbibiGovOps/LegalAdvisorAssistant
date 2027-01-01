@@ -2097,7 +2097,6 @@ def handle_callback_query(
             cstore = cs.CaseStateStore(Path(cdir_env).expanduser() if cdir_env else None)
             _ceb.resolve_triage(cstore, nstate, t_prefix, case_id=t_cid)
             _dw.save_notify_state(ns_path, nstate)
-            clear_buttons(clear_markup_fn, chat_id, msg_id)
             if t_cid:
                 ctitle = str(cstore.get(t_cid).get("title") or t_cid)
                 note = f"好，这条动态已归入《{ctitle}》。"
@@ -2105,9 +2104,9 @@ def handle_callback_query(
                 note = "好，这条动态已忽略，不再提醒。"
         except Exception as exc:
             note = f"这条待认领动态可能已处理过：{exc}"
-            clear_buttons(clear_markup_fn, chat_id, msg_id)
         if answer_cb_fn and cb_id:
             answer_cb_fn(cb_id, "已处理")
+        clear_buttons(clear_markup_fn, chat_id, msg_id)
         send_text_fn(chat_id, note)
         return state
 
@@ -3865,7 +3864,7 @@ def main() -> int:
             ):
                 save_state(state_file, state)
             if not queue.pending():
-                queue.poll(poll_updates, 1 if _post_login_resume_path().is_file() else 25)
+                queue.poll(poll_updates, 1 if _post_login_resume_path().is_file() else 15)
                 compact_idle(state, queue, state_file, store, workspace, agy_bin, model, mode,
                              lambda c, wd: _run_with_keepalive(c, wd, heartbeat_file,
                                  interrupt_check_fn=lambda: bool(queue.poll(poll_updates_fast))), limits)
@@ -3901,7 +3900,7 @@ def main() -> int:
             return 0
         except Exception as exc:
             loop_error_streak += 1
-            backoff_s = 2 if loop_error_streak == 1 else (5 if loop_error_streak == 2 else 15)
+            backoff_s = 1 if loop_error_streak == 1 else (3 if loop_error_streak == 2 else 15)
             if loop_error_streak <= 3 or loop_error_streak % 10 == 0:
                 print(
                     f"[telegram_agy_bridge] loop error (#{loop_error_streak}, retry in {backoff_s}s): {exc}",
