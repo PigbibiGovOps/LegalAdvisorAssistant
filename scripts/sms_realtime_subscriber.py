@@ -524,7 +524,7 @@ class RealtimeSmsSubscriber:
                     pos = int(cand["position"])
                     if not dry_run and is_court_delivery_sms(c_sender, c_text):
                         local_chk = mpr.check_local_court_archive(c_text)
-                        if local_chk.get("status") == "ALREADY_ARCHIVED_CLOSED":
+                        if local_chk.get("status") in {"ALREADY_ARCHIVED_CLOSED", "ALREADY_ARCHIVED"}:
                             auto_resolved_positions.add(pos)
                             continue
                         if self._maybe_trigger_court_delivery(c_sender, c_text, now_ts=now_ts):

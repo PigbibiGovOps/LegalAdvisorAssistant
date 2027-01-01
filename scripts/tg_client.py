@@ -387,7 +387,7 @@ def tg_download_file(
     raise last_exc
 
 
-def tg_poll_updates(token, offset: int, timeout_s: int, retries: int = 3) -> list[dict]:
+def tg_poll_updates(token, offset: int, timeout_s: int, retries: int = 1) -> list[dict]:
     resp = tg_call(
         token,
         "getUpdates",
@@ -396,7 +396,7 @@ def tg_poll_updates(token, offset: int, timeout_s: int, retries: int = 3) -> lis
             "timeout": timeout_s,
             "allowed_updates": ["message", "edited_message", "callback_query"],
         },
-        timeout=timeout_s + 10,
+        timeout=timeout_s + 5,
         retries=retries,
     )
     return list(resp.get("result", []))

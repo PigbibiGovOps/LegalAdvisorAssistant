@@ -77,6 +77,23 @@ def load_notify_state(path: Path, *, dry_run: bool = False) -> dict[str, Any]:
                 if upgraded_keys and isinstance(default.get("matching_attempts"), dict):
                     for k in upgraded_keys:
                         default["matching_attempts"].pop(k, None)
+                for bucket_key in ("triage", "retry_case_events"):
+                    kept = []
+                    for ev in default[bucket_key]:
+                        raw_ev = str(ev.get("raw_summary") or ev.get("summary") or "") if isinstance(ev, dict) else ""
+                        if isinstance(ev, dict) and (
+                            progress.is_truncated_pushplus_sms(ev)
+                            or (ev.get("source") == "sms" and progress.is_non_substantive_court_reminder(raw_ev))
+                        ):
+                            ek = str(ev.get("event_key") or "")
+                            if ek:
+                                if ek not in default["ingested_case_event_keys"]:
+                                    default["ingested_case_event_keys"].append(ek)
+                                if isinstance(default.get("matching_attempts"), dict):
+                                    default["matching_attempts"].pop(ek, None)
+                            continue
+                        kept.append(ev)
+                    default[bucket_key] = kept
                 default["petition_weekly_digest"] = [r for r in default["petition_weekly_digest"]
                                                      if not progress.silent_digest(r)]
                 dismissed = default["dismissed_deadlines"]

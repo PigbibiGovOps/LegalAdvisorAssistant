@@ -113,6 +113,8 @@ def _fuzzy_match(cases, blob_tokens):
     best_id: str | None = None
     best_score = 0
     for full in cases:
+        if str(full.get("stage") or "").lower() == "closed":
+            continue
         title = str(full.get("title") or "")
         parties_txt = " ".join(str(v) for v in (full.get("parties") or {}).values())
         case_tokens = _extract_tokens(f"{title} {parties_txt}")
