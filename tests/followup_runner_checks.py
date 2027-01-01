@@ -284,8 +284,12 @@ def wording(f, check):
     f.add(kind="remind", goal="寄材料", every_days=1)
     f.tick()
     texts = [text for text, _ in f.sent]
-    check("FU notices are plain sentences without numbers", texts[0].startswith("好，「查看示例案件」这件事我盯着。今天中午12点去看，之后每3天看一次")
+    check("FU notices are plain sentences without numbers", texts[0].startswith("好，「查看示例案件」我盯着，今天中午12点去看，之后每3天看一次")
           and texts[1].startswith("好，今天中午12点提醒你「寄材料」，之后每天一次") and not any("#" in t for t in texts))
+    long_cond = "在示例政府信息公开平台恢复后，围绕示例1001号、1002号案重新提交政府信息公开申请"
+    t_cond = runner.title(long_cond)
+    check("FU title strips leading wait preamble without ugly truncation",
+          t_cond == "围绕示例1001号、1002号案重新提交政府信息公开申请" and "…" not in t_cond, t_cond)
 
 
 def rapid_changes(f, check):

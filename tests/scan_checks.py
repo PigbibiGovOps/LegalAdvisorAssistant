@@ -586,6 +586,83 @@ def site_down_checks(check, root):
           and mgr.read_metadata("court_online").get("status") == "AUTH_OK",
           (pet_chk, crt_chk))
 
+    # Official maintenance notices with zero input fields are recognized as SITE_DOWN, not AUTH_REQUIRED.
+    maint_api = _error_browser(
+        "维护公告",
+        "系统正在维护升级，预计恢复时间：2027年1月3日 18:00 前，期间暂停访问，敬请谅解。",
+        status=200,
+    )
+    with patch.dict(sys.modules, {"playwright.sync_api": maint_api}), \
+            patch.object(session_manager, "resolve_chromium_bin", return_value="/usr/bin/chromium"):
+        maint_chk = pet.check_session()
+    check("Official maintenance notice ('系统正在维护升级') returns SITE_DOWN and keeps AUTH_OK",
+          maint_chk.get("status") == "SITE_DOWN" and maint_chk.get("reason") == "site_down"
+          and mgr.read_metadata("petition_guangdong").get("status") == "AUTH_OK",
+          maint_chk)
+
+    # gd_ysqgk defaults to live unit query URL (/200001/query) and supports per-organ unit_id/env overrides.
+    with patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("GD_YSQGK_PORTAL_URL", None)
+        u_default = ysq._resolve_portal_url()
+        u_unit = ysq._resolve_portal_url({"unit_id": "200019"})
+        u_apply = ysq._resolve_portal_url({"unit_id": "200019", "portal_mode": "apply"})
+    with patch.dict(os.environ, {"GD_YSQGK_PORTAL_URL": "https://ysqgk.gd.gov.cn/200002/query"}):
+        u_env = ysq._resolve_portal_url()
+    check("gd_ysqgk resolves live unit query URLs instead of bare error root",
+          u_default == "https://ysqgk.gd.gov.cn/200001/query"
+          and u_unit == "https://ysqgk.gd.gov.cn/200019/query"
+          and u_apply == "https://ysqgk.gd.gov.cn/200019/index"
+          and u_env == "https://ysqgk.gd.gov.cn/200002/query",
+          (u_default, u_unit, u_apply, u_env))
+
+    # PetitionAdapter._quick_login detects maintenance pages immediately as site_down, and Shenzhen scrolls dialog controls.
+    from quick_login import Incomplete
+    maint_page = MagicMock()
+    maint_page.url = "https://ts.gdwsxf.gd.gov.cn/web/index"
+    maint_page.title.return_value = "维护公告"
+    maint_page.inner_text.return_value = "系统正在维护升级，预计恢复时间：2027年1月3日 18:00 前。"
+    maint_page.locator.return_value = control()
+    maint_page.goto.return_value = SimpleNamespace(status=200, ok=True)
+    fake_run = SimpleNamespace(page=maint_page, check=lambda: None)
+    got_quick_reason = ""
+    try:
+        pet._quick_login(fake_run)
+    except Incomplete as exc:
+        got_quick_reason = str(exc.args[0]) if exc.args else ""
+    sz_pet = PetitionAdapter(region="shenzhen", session_mgr=mgr)
+    scrolled = []
+    sz_page = MagicMock()
+    sz_page.url = "https://zhxf.sz.gov.cn/"
+    sz_btn = MagicMock()
+    sz_btn.count.return_value = 1
+    sz_btn.first = sz_btn
+    sz_btn.scroll_into_view_if_needed.side_effect = lambda **_: scrolled.append("login_btn")
+    cb_loc = MagicMock()
+    cb_loc.count.return_value = 1
+    cb_loc.first = cb_loc
+    cb_loc.scroll_into_view_if_needed.side_effect = lambda **_: scrolled.append("cb")
+    go_loc = MagicMock()
+    go_loc.count.return_value = 1
+    go_loc.first = go_loc
+    go_loc.scroll_into_view_if_needed.side_effect = lambda **_: scrolled.append("go")
+    def _click_go():
+        sz_page.url = "https://tyrz.gd.gov.cn/pscp/sso/static/"
+    go_loc.click.side_effect = _click_go
+    dlg_loc = MagicMock()
+    dlg_loc.count.return_value = 1
+    dlg_loc.last = dlg_loc
+    def _dlg_locator(sel):
+        if "," in sel and ("text=" in sel or ">>" in sel):
+            raise RuntimeError(f"invalid mixed Playwright selector: {sel}")
+        return cb_loc if "checkbox" in sel else go_loc
+    dlg_loc.locator.side_effect = _dlg_locator
+    sz_page.locator.side_effect = lambda sel: sz_btn if "登录/注册" in sel else dlg_loc
+    sz_pet._prepare_login_page(sz_page)
+    check("Petition _quick_login raises site_down on maintenance and Shenzhen dialog scrolls checkbox/go into view",
+          got_quick_reason == "site_down" and scrolled == ["login_btn", "cb", "go"]
+          and "tyrz.gd.gov.cn" in sz_page.url,
+          (got_quick_reason, scrolled, sz_page.url))
+
     # channel_login.login short-circuits on SITE_DOWN without launching adaptive login.
     with patch.object(ysq, "check_session", return_value=dict(status="SITE_DOWN", reason="site_down")), \
             patch("portal_login.smart_login_url") as smart:

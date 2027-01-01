@@ -1907,6 +1907,8 @@ def _infer_initial_stage_from_prompt(prompt_text: str) -> str:
         return "正在核查法院在线平台" if "法院" in t else "正在帮你查询"
     if topic:
         return f"正在处理「{topic}」"
+    if re.search(r"咨询|驳回|上诉|复议|起诉|策略|可行|法条|法律|规定|公开|案子|案件|文书|证据|理由", t):
+        return "正在结合案卷和法规核对"
     return turn_guard.NEUTRAL
 
 
@@ -1954,7 +1956,7 @@ def _run_with_keepalive(
     progress_start_fn=None,
     progress_edit_fn=None,
     progress_clear_fn=None,
-    progress_delay_seconds: float = 20.0,
+    progress_delay_seconds: float = 45.0,
     progress_interval_seconds: float = 15.0,
     stage_fn=None, budget=None, background=False,
     interrupt_poll_seconds: float = 0.8,

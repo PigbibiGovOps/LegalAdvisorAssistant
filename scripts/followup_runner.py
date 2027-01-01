@@ -55,12 +55,27 @@ def work_prompt(r, now, approval_store=None):
                        "重复间隔天数": r["every_days"], "结束时间": store.local_time(r["until"])}, ensure_ascii=False)
 
 
+_LEADING_WAIT_RE = re.compile(
+    r"^(?:在|等|待|于)[^，,。；;\n]{2,24}(?:恢复|上线|开放|完成|结束|出结果|送达|到账)后[，,\s]*"
+)
+
+
 def title(goal):
-    """A long request is named by its start. The owner knows what he wrote."""
-    if len(goal) <= 30:
-        return goal
-    first = re.split(r"[。；;\n]", goal)[0]
-    return first if len(first) <= 30 else first[:24] + "…"
+    """Name a long follow-up by its core subject without chopping case numbers mid-token."""
+    raw = str(goal or "").strip()
+    if len(raw) <= 30:
+        return raw
+    core = _LEADING_WAIT_RE.sub("", raw).strip()
+    if len(core) < 6:
+        core = raw
+    first = re.split(r"[。；;\n]", core)[0].strip()
+    if len(first) <= 30:
+        return first
+    clause = re.split(r"[，,]", first)[0].strip()
+    if 8 <= len(clause) <= 30:
+        return clause
+    import turn_guard
+    return turn_guard._truncate_preserving_docket(first, 28)
 
 
 def notice(r):
@@ -72,7 +87,7 @@ def notice(r):
         first, repeat = store.spoken_time(schedule.start_time(r)), store.spoken_repeat(r)
         if r["kind"] == "remind":
             return f"好，{first}提醒你{goal}{'，之后' + repeat + '一次' if repeat else ''}。（北京时间）"
-        return f"好，{goal}这件事我盯着。{first}去看{'，之后' + repeat + '看一次' if repeat else ''}。"
+        return f"好，{goal}我盯着，{first}去看{'，之后' + repeat + '看一次' if repeat else ''}。"
     if status == "waiting_owner":
         return f"{goal}这件事要问你一句：\n{r['question']}\n\n直接回我就行。"
     if status == "stuck":

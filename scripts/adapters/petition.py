@@ -169,18 +169,34 @@ class PetitionAdapter(BaseChannelAdapter):
         sz_login = page.locator("text=登录/注册 >> visible=true").first
         if sz_login.count() > 0:
             try:
+                try:
+                    sz_login.scroll_into_view_if_needed(timeout=3000)
+                except Exception:
+                    pass
                 sz_login.click()
                 page.wait_for_timeout(1200)
                 dlg = page.locator(".el-dialog:visible, [role=dialog]:visible").last
                 if dlg.count() > 0:
                     cb = dlg.locator(".el-checkbox, input[type=checkbox]").first
                     if cb.count() > 0:
+                        try:
+                            cb.scroll_into_view_if_needed(timeout=3000)
+                        except Exception:
+                            pass
                         cb.click()
                         page.wait_for_timeout(400)
-                    go = dlg.get_by_text("去登录", exact=True).first
+                    go = dlg.locator(".dialog-footer-sure:visible, button:has-text('去登录'):visible, a:has-text('去登录'):visible").first
+                    if go.count() == 0:
+                        go = dlg.locator("text=去登录 >> visible=true").first
+                    if go.count() == 0:
+                        go = dlg.get_by_text("去登录", exact=True).first
                     if go.count() > 0:
+                        try:
+                            go.scroll_into_view_if_needed(timeout=3000)
+                        except Exception:
+                            pass
                         go.click()
-                        for _ in range(12):
+                        for _ in range(18):
                             page.wait_for_timeout(800)
                             if "tyrz.gd.gov.cn" in page.url.lower():
                                 break
@@ -344,9 +360,11 @@ class PetitionAdapter(BaseChannelAdapter):
 
     def _quick_login(self, run):
         page = run.page
-        self._goto_with_retry(page, self.login_origin_url)
+        resp = self._goto_with_retry(page, self.login_origin_url)
         page.wait_for_timeout(2500)
         run.check()
+        if login_feedback.page_site_down(page, resp):
+            raise Incomplete("site_down")
         if self._is_logged_in_page(page):
             return "persistent_profile"
         self._prepare_login_page(page)
@@ -364,7 +382,6 @@ class PetitionAdapter(BaseChannelAdapter):
             page.wait_for_timeout(1000)
             return "password"
         if "zhxf.sz.gov.cn" in page.url.lower():
-            from quick_login import Incomplete
             raise Incomplete("page_changed")
         if not self.is_guangdong_unified_portal:
             return self._regional_login(run)
