@@ -482,7 +482,11 @@ def intake_official_document(
 
     default_label = DOC_TYPE_RULES[doc_type]
     label = (doc_title or default_label).strip()
-    root = cases_root or Path(os.environ.get("LEGAL_CASES_ROOT", str(Path.home() / "LegalCases"))).expanduser()
+    root = cases_root or Path(
+        os.environ.get("LEGAL_CASES_DIR")
+        or os.environ.get("LEGAL_CASES_ROOT")
+        or str(Path.home() / "LegalCases")
+    ).expanduser()
     dst_dir = _resolve_archive_dir(root, rec, service_date=svc_iso or "送达日待确认", doc_label=label)
     if delivery_channel == "court_online":
         archived = [court_service.archive_pdf(src, dst_dir, _safe_name(label, max_len=32), rec) for src in file_paths]

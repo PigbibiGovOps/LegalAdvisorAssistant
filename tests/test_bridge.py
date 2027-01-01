@@ -2412,6 +2412,338 @@ def run_tests() -> None:
             and replies46 == ["好，这条动态已忽略，不再提醒。"],
             f"poll={poll_calls46!r} order={order46!r} saved={saved46!r} replies={replies46!r}",
         )
+
+        # BR-47: menu:pending must not raise TypeError and must format pending overview
+        pending_store47 = aps.ApprovalStore(ws / "approvals_47")
+        pending_store47.create(
+            channel="womail",
+            target_label="示例机关",
+            summary="补充说明函",
+            payload={"to": ["office@example.invalid"], "subject": "补充说明函", "body": "测试正文"},
+            gate_report={"passed": True},
+        )
+        replies47: list[str] = []
+        ans47: list[str] = []
+        br.handle_callback_query(
+            {"id": "cb47", "data": "menu:pending", "message": {"chat": {"id": 999}, "message_id": 47}, "from": {"id": 999}},
+            allowed_chat_id="999",
+            state={"offset": 0, "conversation_id": None},
+            approval_store=pending_store47,
+            send_text_fn=lambda _c, t: replies47.append(t),
+            answer_cb_fn=lambda _id, txt: ans47.append(txt),
+        )
+        check(
+            "BR-47 menu:pending 按钮不再抛 TypeError 并正常输出待确认总览",
+            len(replies47) == 1 and "补充说明函" in replies47[0] and len(ans47) == 1,
+            f"replies={replies47!r} ans={ans47!r}",
+        )
+
+        # BR-48: followup-login: delivers via real send and handles launch()=False with error toast + clear
+        import followup_login as fl48
+
+        fl48_answers: list[str] = []
+        fl48_clears: list[int] = []
+        with patch.object(fl48, "lookup", return_value=({"number": 1}, {"spec": "petition", "revision": 1})):
+            fl48.click(
+                "ref-48",
+                lambda _spec, _ref: False,
+                lambda txt: fl48_answers.append(txt),
+                clear=lambda: fl48_clears.append(1),
+            )
+        fl48_bridge_sent: list[str] = []
+        fl48_bridge_ans: list[str] = []
+        fl48_bridge_cleared: list[int] = []
+        fl48_queue = br._inbox({"offset": 0, "conversation_id": None}, ws / "q48.json", "999", pending_store47, None)
+        fl48_upd = {
+            "update_id": 48,
+            "callback_query": {
+                "id": "cb48",
+                "data": "followup-login:ref-48",
+                "message": {"chat": {"id": 999}, "message_id": 48},
+                "from": {"id": 999},
+            },
+        }
+        fl48_queue.receive([fl48_upd])
+
+        def fake_launch48(spec, _ws, **kw):
+            # Must receive real send (not deferred replies.append) so background login reply delivers immediately
+            kw["reply"].send("登录入口已启动")
+            return True
+
+        with patch.object(fl48, "lookup", return_value=({"number": 1}, {"spec": "petition", "revision": 1})), patch.object(
+            br, "_launch_login_takeover", side_effect=fake_launch48
+        ):
+            br._callback(
+                fl48_upd,
+                fl48_queue,
+                pending_store47,
+                lambda _c, t: fl48_bridge_sent.append(t),
+                ws,
+                None,
+                {
+                    "answer_cb_fn": lambda _id, txt: fl48_bridge_ans.append(txt),
+                    "clear_markup_fn": lambda _c, m: fl48_bridge_cleared.append(m),
+                },
+            )
+        check(
+            "BR-48 followup-login 走真实发送通道且启动失败时反馈错误并清理按钮",
+            any("没能打开" in x or "稍后" in x for x in fl48_answers)
+            and fl48_clears == [1]
+            and fl48_bridge_sent == ["登录入口已启动"]
+            and any("打开登录页面" in x for x in fl48_bridge_ans)
+            and not fl48_bridge_cleared,
+            f"ans={fl48_answers!r} clears={fl48_clears!r} sent={fl48_bridge_sent!r} bridge_ans={fl48_bridge_ans!r} cleared={fl48_bridge_cleared!r}",
+        )
+
+        # BR-49: takeover_jobs / owner_controls / login_permissions / followup_controls immediate answer & expiry toast
+        import followup_controls as fc49
+        import login_permissions as lp49
+        import owner_controls as oc49
+        import takeover_jobs as tj49
+
+        ev49: list[str] = []
+        oc49.callback(
+            {"id": "cb49a", "data": "control:unknown_action", "message": {"chat": {"id": 999}, "message_id": 49}, "from": {"id": 999}},
+            "999",
+            lambda _c, t: ev49.append(f"oc_send:{t}"),
+            lambda _id, txt: ev49.append(f"oc_ans:{txt}"),
+            lambda _c, _m: ev49.append("oc_clear"),
+        )
+        lp49.callback(
+            {"id": "cb49b", "data": "control:site:bad:invalid", "message": {"chat": {"id": 999}, "message_id": 49}, "from": {"id": 999}},
+            "999",
+            lambda _id, txt: ev49.append(f"lp_ans:{txt}"),
+            lambda _c, _m: ev49.append("lp_clear"),
+        )
+        fc_ev: list[str] = []
+        with patch.object(fc49, "command", return_value="已取消该跟进"):
+            fc49.callback(
+                "tasks:cancel:1",
+                lambda _id, txt: fc_ev.append(f"ans:{txt}"),
+                "cb49c",
+                lambda _c, t: fc_ev.append(f"send:{t}"),
+                "999",
+            )
+        tj_ev: list[str] = []
+        with patch.dict(os.environ, {"TELEGRAM_CHAT_ID": "999"}), patch.object(
+            tj49, "claim", return_value=({"spec": "petition", "pid": 0, "followup": "", "prompt": "", "created": 1}, "我正在为你打开页面。")
+        ):
+            tj49.callback(
+                {"id": "cb49d", "data": "control:phone:" + ("a" * 32), "message": {"chat": {"id": 999}, "message_id": 49}, "from": {"id": 999}},
+                "999",
+                lambda _c, t: tj_ev.append(f"send:{t}"),
+                lambda _id, txt: tj_ev.append(f"ans:{txt}"),
+                lambda *_a, **_kw: (tj_ev.append("launch"), True)[1],
+            )
+        check(
+            "BR-49 各回调处理器对失效按钮即时应答且合法按钮先 answerCallbackQuery 再启动/发消息",
+            any(x.startswith("oc_ans:") for x in ev49)
+            and any(x.startswith("lp_ans:") for x in ev49)
+            and fc_ev == ["ans:已取消该跟进", "send:已取消该跟进"]
+            and tj_ev == ["ans:我正在为你打开页面。", "launch"],
+            f"ev49={ev49!r} fc_ev={fc_ev!r} tj_ev={tj_ev!r}",
+        )
+
+        # BR-50: triage invalid action rejected cleanly and internal exception hidden from user
+        triage_ans50: list[str] = []
+        triage_replies50: list[str] = []
+        br.handle_callback_query(
+            {"id": "cb50a", "data": "triage:bogus:00001111", "message": {"chat": {"id": 999}, "message_id": 50}, "from": {"id": 999}},
+            allowed_chat_id="999",
+            state={"offset": 0, "conversation_id": None},
+            approval_store=pending_store47,
+            send_text_fn=lambda _c, t: triage_replies50.append(t),
+            answer_cb_fn=lambda _id, txt: triage_ans50.append(txt),
+        )
+        triage_ans50b: list[str] = []
+        triage_replies50b: list[str] = []
+        import watch_state as ws50
+
+        with patch.object(ws50, "resolve_triage_atomic", side_effect=RuntimeError("SECRET_INTERNAL_PATH_/etc/shadow")):
+            br.handle_callback_query(
+                {"id": "cb50b", "data": "triage:drop:00001111", "message": {"chat": {"id": 999}, "message_id": 51}, "from": {"id": 999}},
+                allowed_chat_id="999",
+                state={"offset": 0, "conversation_id": None},
+                approval_store=pending_store47,
+                send_text_fn=lambda _c, t: triage_replies50b.append(t),
+                answer_cb_fn=lambda _id, txt: triage_ans50b.append(txt),
+            )
+        check(
+            "BR-50 triage 非法动作被拒绝且异常时不向用户泄露底层堆栈/路径细节",
+            bool(triage_ans50)
+            and not triage_replies50
+            and all("SECRET_INTERNAL_PATH" not in x for x in triage_ans50b + triage_replies50b)
+            and bool(triage_replies50b),
+            f"ans50={triage_ans50!r} rep50={triage_replies50!r} ans50b={triage_ans50b!r} rep50b={triage_replies50b!r}",
+        )
+
+        # BR-51: pending_proactive_context append merges cleanly and mid-turn concurrent update is NOT unlinked
+        import io_utils as iou51
+
+        pctx51 = ws / "pctx51.txt"
+        iou51.append_proactive_context(pctx51, "第一条提醒", dedupe_key="第一条提醒")
+        iou51.append_proactive_context(pctx51, "第一条提醒", dedupe_key="第一条提醒")
+        iou51.append_proactive_context(pctx51, "第二条提醒", dedupe_key="第二条提醒")
+        merged51 = pctx51.read_text(encoding="utf-8")
+        # Simulate mid-turn write while handle_message_batch runs
+        pctx_live = ws / "pending_proactive_context.txt"
+        iou51.append_proactive_context(pctx_live, "旧的后台通知", dedupe_key="旧的后台通知")
+
+        def fake_agy_with_concurrent_write(cmd: list[str], cwd: str) -> tuple[int, str, str]:
+            iou51.append_proactive_context(pctx_live, "对话期间新到的紧急裁定通知", dedupe_key="对话期间新到的紧急裁定通知")
+            return 0, json.dumps({"conversation_id": "conv-51", "response": "已收到。"}), ""
+
+        orig_pctx_env = os.environ.get("PROACTIVE_CONTEXT_FILE")
+        try:
+            os.environ["PROACTIVE_CONTEXT_FILE"] = str(pctx_live)
+            br.handle_message(
+                msg={"chat": {"id": 999}, "text": "好的"},
+                allowed_chat_id="999",
+                state={"offset": 0, "conversation_id": None},
+                workspace=ws,
+                agy_bin="agy",
+                model="gemini-4-neon",
+                mode=None,
+                approval_store=pending_store47,
+                send_text_fn=lambda _c, _t: None,
+                exec_agy_fn=fake_agy_with_concurrent_write,
+            )
+        finally:
+            if orig_pctx_env is None:
+                os.environ.pop("PROACTIVE_CONTEXT_FILE", None)
+            else:
+                os.environ["PROACTIVE_CONTEXT_FILE"] = orig_pctx_env
+        still_exists51 = pctx_live.is_file() and "对话期间新到的紧急裁定通知" in pctx_live.read_text(encoding="utf-8")
+        check(
+            "BR-51 pending_proactive_context 原子追加去重且对话中并发写入不会被误删",
+            merged51.count("第一条提醒") == 1 and "第二条提醒" in merged51 and still_exists51,
+            f"merged={merged51!r} still_exists={still_exists51}",
+        )
+
+        # BR-52: tg_client._send_text_chunk re-raises TimeoutError/URLError without duplicate fallback send
+        import io as io52
+        import urllib.error as ue52
+        import tg_client as tgc52
+
+        calls52_to: list[dict] = []
+
+        def fake_call_timeout(_tok, _method, params, **_kw):
+            calls52_to.append(dict(params))
+            raise TimeoutError("read timed out")
+
+        timeout_raised52 = False
+        with patch.object(tgc52, "tg_call", side_effect=fake_call_timeout):
+            try:
+                tgc52.tg_send_text("fake-tok", "999", "**测试消息**", retries=1)
+            except TimeoutError:
+                timeout_raised52 = True
+        calls52_400: list[dict] = []
+
+        def fake_call_400(_tok, _method, params, **_kw):
+            calls52_400.append(dict(params))
+            if "parse_mode" in params:
+                raise ue52.HTTPError("https://api.example.invalid", 400, "Bad Request", {}, io52.BytesIO(b"bad html"))
+            return {"ok": True}
+
+        with patch.object(tgc52, "tg_call", side_effect=fake_call_400):
+            tgc52.tg_send_text("fake-tok", "999", "**测试消息**", retries=1)
+        check(
+            "BR-52 tg_client 遇超时/网络异常直接上抛避免重复发送，仅 400 格式错回退纯文本",
+            timeout_raised52
+            and len(calls52_to) == 1
+            and len(calls52_400) == 2
+            and "parse_mode" not in calls52_400[1],
+            f"to_raised={timeout_raised52} to_calls={len(calls52_to)} c400={calls52_400!r}",
+        )
+
+        # BR-53: daily_review persists delivered sent_message so quoted replies match quiet-rewritten text
+        import daily_review as dr53
+        import followup_store as fs53
+
+        dr_dir53 = ws / "daily_rev_53"
+        dr_dir53.mkdir()
+        fs53_file = dr_dir53 / "followups.json"
+        fs53_file.write_text(json.dumps({"enabled": True, "review_runs": [1798700000], "items": []}), encoding="utf-8")
+        with patch.object(dr53, "path", return_value=dr_dir53 / "daily_review.json"), patch.object(
+            fs53, "path", return_value=fs53_file
+        ), patch.object(dr53.quiet, "review", return_value="你昨天说的示例案，要不要今天先起草复议申请？"):
+            dr53.complete(
+                {"review": 1798700000, "existing_cards": set(), "actions": []},
+                1798700100,
+                0,
+                json.dumps(
+                    {
+                        "case": "示例案",
+                        "idea": "起草复议申请",
+                        "message": "示例案的复议申请要不要现在起草？",
+                        "outcome": "question",
+                    },
+                    ensure_ascii=False,
+                ),
+                pending_store47,
+                lambda _txt: True,
+            )
+            fb53 = dr53.feedback(
+                {
+                    "text": "好，帮我起草",
+                    "reply_to_message": {"text": "你昨天说的示例案，要不要今天先起草复议申请？"},
+                }
+            )
+        check(
+            "BR-53 daily_review 持久化实际送达文案并支持引用该文案匹配用户反馈",
+            isinstance(fb53, list) and len(fb53) == 1 and "你昨天说的示例案" in fb53[0],
+            f"fb53={fb53!r}",
+        )
+
+        # BR-54: approval_dispatch.recover_claims retains interrupted_notice when send fails and clears on retry
+        import approval_dispatch as ad54
+
+        st54 = aps.ApprovalStore(ws / "approvals_54")
+        rec54 = st54.create(
+            channel="womail",
+            target_label="示例复议机关",
+            summary="复议补正材料",
+            payload={"to": ["fuyi@example.invalid"], "subject": "复议补正材料", "body": "补正正文内容示例文本"},
+            gate_report={"passed": True},
+        )
+        aid54 = rec54["approval_id"]
+        with patch.dict(os.environ, {"ADVISOR_QUIET_HOURS": "off"}):
+            cur54 = st54.get(aid54)
+            cur54.update(
+                status="SUBMISSION_UNKNOWN",
+                committed_at=1798700000,
+                last_claim_at=1798700000,
+                interrupted_notice=True,
+                receipt={"status": "SUBMISSION_UNKNOWN", "interrupted": True},
+            )
+            st54._write(cur54)
+            sent_res54 = {
+                "ok": True,
+                "messages": [
+                    {
+                        "subject": "复议补正材料",
+                        "to": "fuyi@example.invalid",
+                        "message_id": "<msg-54@example.invalid>",
+                        "date": "Thu, 31 Dec 2026 15:00:00 +0800",
+                        "snippet": "补正正文内容示例文本",
+                    }
+                ],
+            }
+            ad54.recover_claims(st54, lambda _m: False, sent_checker=lambda: sent_res54, now=1798700100)
+            after_fail54 = st54.get(aid54)
+            delivered54: list[str] = []
+            ad54.recover_claims(st54, lambda m: delivered54.append(m) or True, sent_checker=lambda: sent_res54, now=1798700200)
+            after_ok54 = st54.get(aid54)
+        check(
+            "BR-54 approval_dispatch 发送通知失败时保留 interrupted_notice，下次重试成功送达后才清除",
+            after_fail54.get("status") == "SUBMITTED"
+            and bool(after_fail54.get("interrupted_notice"))
+            and bool(after_fail54.get("interrupted_notice_message"))
+            and len(delivered54) == 1
+            and "确认送达" in delivered54[0]
+            and not after_ok54.get("interrupted_notice"),
+            f"fail={after_fail54.get('interrupted_notice')}/{after_fail54.get('status')} delivered={delivered54!r} ok={after_ok54.get('interrupted_notice')}",
+        )
         import chat_login_checks
         chat_login_checks.run(ws, check)
         check_owner_replies(ws, shared_pdf, check)

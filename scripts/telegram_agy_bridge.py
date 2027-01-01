@@ -2011,7 +2011,13 @@ def _task_callback(cb, chat, send, answer, clear, workspace, challenges, execute
 
     if data.startswith("control:"):
         return controls.callback(cb, chat, send, answer, clear, launch, store)
-    followup_login.click(data.split(":", 1)[1], launch, respond)
+    msg_id = (cb.get("message") or {}).get("message_id")
+    followup_login.click(
+        data.split(":", 1)[1],
+        launch,
+        respond,
+        clear=partial(clear_buttons, clear, chat, msg_id),
+    )
 
 
 def handle_callback_query(
@@ -2044,9 +2050,9 @@ def handle_callback_query(
                        workspace, challenge_store, exec_login_fn, bind, approval_store)
         return state
     if data.startswith("login:"):
-        clear_buttons(clear_markup_fn, chat_id, msg_id)
         if answer_cb_fn and cb_id:
             answer_cb_fn(cb_id, "好。")
+        clear_buttons(clear_markup_fn, chat_id, msg_id)
         chat_login.callback(data[6:].strip(), state, workspace or Path.cwd(), exec_login_fn, challenge_store,
                             partial(send_text_fn, chat_id), approval_store, login_card_fn)
         return state
@@ -2058,8 +2064,7 @@ def handle_callback_query(
         if action_key == "cases":
             send_text_fn(chat_id, format_cases_overview())
         elif action_key == "pending":
-            lines = pending_overview_lines(approval_store) if approval_store is not None else []
-            send_text_fn(chat_id, "\n".join(lines) if lines else "目前没有等你确认的材料。")
+            send_text_fn(chat_id, format_pending_overview(approval_store))
         elif action_key == "auto_progress":
             send_text_fn(chat_id, format_auto_progress_overview(approval_store))
         elif action_key == "watch_now":
@@ -2083,41 +2088,45 @@ def handle_callback_query(
         return state
 
     if data.startswith("triage:"):
-        import case_event_bus as _ceb  # noqa: PLC0415
         import deadline_watch as _dw  # noqa: PLC0415
+        import watch_state as _ws  # noqa: PLC0415
 
         t_parts = data.split(":", 3)
         t_action = t_parts[1] if len(t_parts) >= 3 else ""
         t_prefix = t_parts[2] if len(t_parts) >= 3 else ""
         t_cid = t_parts[3] if t_action == "assign" and len(t_parts) == 4 else None
+        if t_action not in {"assign", "drop"} or not t_prefix or (t_action == "assign" and not t_cid):
+            if answer_cb_fn and cb_id:
+                answer_cb_fn(cb_id, "无法识别该按钮指令")
+            return state
+        if answer_cb_fn and cb_id:
+            answer_cb_fn(cb_id, "已处理")
         ns_path = _dw.default_notify_state_path()
         try:
-            nstate = _dw.load_notify_state(ns_path)
             cdir_env = os.environ.get("LEGAL_CASE_STATE_DIR", "").strip()
             cstore = cs.CaseStateStore(Path(cdir_env).expanduser() if cdir_env else None)
-            _ceb.resolve_triage(cstore, nstate, t_prefix, case_id=t_cid)
-            _dw.save_notify_state(ns_path, nstate)
+            _ws.resolve_triage_atomic(ns_path, cstore, t_prefix, case_id=t_cid)
             if t_cid:
                 ctitle = str(cstore.get(t_cid).get("title") or t_cid)
                 note = f"好，这条动态已归入《{ctitle}》。"
             else:
                 note = "好，这条动态已忽略，不再提醒。"
-        except Exception as exc:
-            note = f"这条待认领动态可能已处理过：{exc}"
-        if answer_cb_fn and cb_id:
-            answer_cb_fn(cb_id, "已处理")
+        except (ValueError, cs.CaseStateError):
+            note = "这条待认领动态可能已经处理过了。"
+        except Exception:
+            note = "暂时没能更新这条待认领动态，请稍后再试。"
         clear_buttons(clear_markup_fn, chat_id, msg_id)
         send_text_fn(chat_id, note)
         return state
 
     if data.startswith("quota:"):
         note = waiting.callback(state, data, retry_batch_out)
-        if data.startswith(("quota:retry", "quota:dismiss")):
-            clear_buttons(clear_markup_fn, chat_id, msg_id)
         if answer_cb_fn and cb_id:
-            answer_cb_fn(cb_id, note)
+            answer_cb_fn(cb_id, str(note or "已处理")[:180])
         else:
             send_text_fn(chat_id, note)
+        if data.startswith(("quota:retry", "quota:dismiss")):
+            clear_buttons(clear_markup_fn, chat_id, msg_id)
         return state
 
     parts = data.split(":", 2)
@@ -2540,7 +2549,9 @@ def _callback(update, queue, store, send, workspace, challenges, options):
     opts = dict(options or {})
     answer = opts.pop("answer_cb_fn", None)
     ack = takeover_jobs.ack(update, answer, answers)
-    login = update["callback_query"].get("data", "").startswith(("login:", "control:phone:", "control:site:"))
+    login = update["callback_query"].get("data", "").startswith(
+        ("login:", "control:phone:", "control:site:", "followup-login:")
+    )
     handle_callback_query(update["callback_query"], allowed_chat_id=queue.chat, state=queue.state,
                           approval_store=store, send_text_fn=send if login else lambda *args: replies.append(args),
                           workspace=workspace, challenge_store=challenges, bind=partial(queue.bind, update),
@@ -3048,11 +3059,10 @@ def handle_message_batch(
                                 )
                             ).expanduser()
                             try:
-                                pctx_target.parent.mkdir(parents=True, exist_ok=True)
-                                pctx_target.write_text(
+                                io_utils.append_proactive_context(
+                                    pctx_target,
                                     "刚才批量提交中以下子项未完成，请结合状态与已成功项防重续办：\n- "
                                     + "\n- ".join(proactive_notes),
-                                    encoding="utf-8",
                                 )
                             except OSError:
                                 pass
@@ -3104,14 +3114,13 @@ def handle_message_batch(
                                 )
                             ).expanduser()
                             try:
-                                pctx_target.parent.mkdir(parents=True, exist_ok=True)
                                 handoff = (
                                     f"刚才提交 {rec.get('target_label') or rec['channel']}（{aid}）停在网站校验/异常状态："
                                     f"{diag['symptom']}；建议补齐动作：{diag['required_action']}。"
                                     + (f" 网站截图路径：{shot_p}。" if shot_p and shot_p.is_file() else "")
                                     + " 已同步记录到 PORTAL_PLAYBOOKS.md；委托人下一步回复可能直接补充缺失信息或要求更新提交流程。"
                                 )
-                                pctx_target.write_text(handoff, encoding="utf-8")
+                                io_utils.append_proactive_context(pctx_target, handoff)
                             except OSError:
                                 pass
                             send_text_fn(chat_id, diag["user_message"])
@@ -3157,26 +3166,31 @@ def handle_message_batch(
         os.environ.get("PROACTIVE_CONTEXT_FILE", str(Path.home() / ".config/legal-advisor/pending_proactive_context.txt"))
     ).expanduser()
     consumed_proactive_path: Path | None = None
+    consumed_proactive_sig: tuple[int, int, int] | None = None
     if text and not auto and pctx_path.is_file():
         try:
-            age_s = time.time() - pctx_path.stat().st_mtime
-            raw_proactive = pctx_path.read_text(encoding="utf-8")
-            import quiet_messages as _qm
-            proactive_txt = "\n".join(
-                ln for ln in raw_proactive.splitlines() if not _qm.NAMELESS.search(ln)
-            ).strip()
-            if proactive_txt and age_s <= 86400:
-                consumed_proactive_path = pctx_path
-                prompt_parts.append(
-                    "【此前法律顾问后台主动向委托人推送了以下重要动态；委托人接下来的回复可能直接针对此事，请自然承接上下文。"
-                    "若委托人明确表示某条提醒「已做/已寄/已提交/已完成/不用管」，请务必同步执行三步闭环："
-                    "① 用 scripts/case_state.py done-deadline 关闭案件状态库对应开放期限；"
-                    "② 更新 ~/LegalCases/案件总台账.md 对应节点（标明已完成或移出旧日期）；"
-                    "③ 调用 scripts/deadline_watch.py --dismiss <案名或案号> [--dismiss-date YYYY-MM-DD] 永久静默该条提醒，避免次日复读】\n"
-                    + proactive_txt[:2000]
-                )
-            elif not proactive_txt or age_s > 86400:
-                pctx_path.unlink(missing_ok=True)
+            with io_utils.file_lock(pctx_path):
+                if pctx_path.is_file():
+                    pctx_st = pctx_path.stat()
+                    age_s = time.time() - pctx_st.st_mtime
+                    raw_proactive = pctx_path.read_text(encoding="utf-8")
+                    import quiet_messages as _qm
+                    proactive_txt = "\n".join(
+                        ln for ln in raw_proactive.splitlines() if not _qm.NAMELESS.search(ln)
+                    ).strip()
+                    if proactive_txt and age_s <= 86400:
+                        consumed_proactive_path = pctx_path
+                        consumed_proactive_sig = (pctx_st.st_ino, pctx_st.st_mtime_ns, pctx_st.st_size)
+                        prompt_parts.append(
+                            "【此前法律顾问后台主动向委托人推送了以下重要动态；委托人接下来的回复可能直接针对此事，请自然承接上下文。"
+                            "若委托人明确表示某条提醒「已做/已寄/已提交/已完成/不用管」，请务必同步执行三步闭环："
+                            "① 用 scripts/case_state.py done-deadline 关闭案件状态库对应开放期限；"
+                            "② 更新 ~/LegalCases/案件总台账.md 对应节点（标明已完成或移出旧日期）；"
+                            "③ 调用 scripts/deadline_watch.py --dismiss <案名或案号> [--dismiss-date YYYY-MM-DD] 永久静默该条提醒，避免次日复读】\n"
+                            + proactive_txt[:2000]
+                        )
+                    elif not proactive_txt or age_s > 86400:
+                        pctx_path.unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -3340,10 +3354,13 @@ def handle_message_batch(
             send(format_agy_error(rc, stdout, stderr, active_model=effective_model))
         return state
 
-    if consumed_proactive_path is not None:
+    if consumed_proactive_path is not None and consumed_proactive_sig is not None:
         try:
             with io_utils.file_lock(consumed_proactive_path):
-                consumed_proactive_path.unlink(missing_ok=True)
+                if consumed_proactive_path.is_file():
+                    cur_st = consumed_proactive_path.stat()
+                    if (cur_st.st_ino, cur_st.st_mtime_ns, cur_st.st_size) == consumed_proactive_sig:
+                        consumed_proactive_path.unlink(missing_ok=True)
         except OSError:
             pass
     if consumed_revision_aid and state.get("pending_revision_approval_id") == consumed_revision_aid:
@@ -3775,8 +3792,13 @@ def main() -> int:
     queue = _inbox(state, state_file, allowed_chat_id, store, challenges)
     send = partial(tg_send_text, token)
     callbacks = dict(send_photo_fn=partial(tg_send_photo, token), login_card_fn=partial(send, allowed_chat_id),
-                     answer_cb_fn=lambda cbid, txt: tg_call(token, "answerCallbackQuery",
-                                                            {"callback_query_id": cbid, "text": txt}, timeout=10),
+                     answer_cb_fn=lambda cbid, txt: tg_call(
+                         token,
+                         "answerCallbackQuery",
+                         {"callback_query_id": cbid, "text": str(txt or "")[:180]},
+                         timeout=8,
+                         retries=1,
+                     ),
                      clear_markup_fn=partial(tg_edit_reply_markup, token))
 
     def _run_batch(batch: list[dict[str, Any]], cid: str) -> None:

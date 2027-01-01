@@ -44,11 +44,11 @@ _CASE_NO_RE = re.compile(
     r"(?:[（(]\d{4}[）)][\u4e00-\u9fff]{1,4}\d{0,4}[\u4e00-\u9fff]{1,6}\d{1,6}号?"
     r"|[\u4e00-\u9fff]{2,12}[〔\[]\d{4}[〕\]]\d{1,6}号)"
 )
-_QUERY_CODE_RE = re.compile(r"(?<![A-Za-z0-9_./-])(?:WT|GD|XF|12315|12345)[A-Za-z0-9_-]{6,26}(?![A-Za-z0-9_-]|[./][A-Za-z0-9])", re.I)
+_QUERY_CODE_RE = re.compile(r"(?<![A-Za-z0-9_./-])(?:WT|GD|XF|YSQ|12315|12345)[A-Za-z0-9_-]{6,26}(?![A-Za-z0-9_-]|[./][A-Za-z0-9])", re.I)
 _REFERENCE_KEYS = {
     "case_no", "case_number", "case_id", "case_ref", "query_code", "petition_no", "petition_code",
     "review_no", "filing_id", "filing_no", "record_id", "receipt_no", "complaint_no", "report_no",
-    "ticket_no", "docket_no", "reference",
+    "ticket_no", "docket_no", "reference", "apply_no", "ysqgk_no", "disclosure_no", "application_no",
 }
 
 

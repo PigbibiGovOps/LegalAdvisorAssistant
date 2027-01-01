@@ -5,10 +5,12 @@ from __future__ import annotations
 import isolated_home  # noqa: F401  (must stay first)
 import datetime as dt
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -578,6 +580,251 @@ def run_tests() -> None:
             and fuzzy_closed_skip != ("closed-court-filing", "fuzzy"),
             f"arch={active_arch_chk} filt={filtered_sms} rem={remaining_keys} cleaned={cleaned_nested!r} "
             f"phrase={non_doc_court_phrase!r} q={q_womail!r} kb_c={kb_closed} kb_a={kb_active} fuzzy={fuzzy_closed_skip}",
+        )
+
+        # FIX-01: Codex P2 — _has_recent_archived_doc reads received_at, service_date, service.timestamp (TZ-aware),
+        # official_doc_received + event_date, ignores ancestor folder date, and AUTH_REQUIRED fallback avoids **
+        f1_store = cs.CaseStateStore(tmp / "fix01_cases")
+        f1_store.create(case_id="c-svc-ts", title="行政一审 · （2026）示7101行初5536号 · 诉甲局", track="judicial", stage="awaiting_reply")
+        c_svc = f1_store.get("c-svc-ts")
+        c_svc["evidence"] = [
+            {
+                "id": "ev_svc",
+                "path": str(tmp / "2025-03-01_old_case_dir" / "行政裁定书.pdf"),
+                "label": "（2026）示7101行初5536号 行政裁定书",
+                "acquisitions": [{"source": "court", "service": {"timestamp": "2026-12-30T16:30:00Z"}}],
+            }
+        ]
+        f1_store._write(c_svc)
+        chk_tz_svc = mpr_mod.check_local_court_archive(
+            "【示例铁路运输法院】您在小程序收到12月31日（2026）示7101行初5536号行政裁定书已超2小时未查看。",
+            case_store=f1_store,
+            reference_date="2026-12-31",
+        )
+        f1_store.create(case_id="c-recv-at", title="行政一审 · （2026）示7101行初5537号 · 诉乙局", track="judicial", stage="awaiting_reply")
+        c_rec = f1_store.get("c-recv-at")
+        c_rec["evidence"] = [
+            {
+                "id": "ev_rec",
+                "path": str(tmp / "2025-02-01_old_case_dir" / "裁定书.pdf"),
+                "label": "（2026）示7101行初5537号 裁定书",
+                "acquisitions": [{"source": "womail", "received_at": "2026-12-31T08:00:00+08:00"}],
+            }
+        ]
+        f1_store._write(c_rec)
+        chk_recv_at = mpr_mod.check_local_court_archive(
+            "【示例铁路运输法院】您在小程序收到（2026）示7101行初5537号裁定书已超2小时未查看。",
+            case_store=f1_store,
+            reference_date="2026-12-31",
+        )
+        f1_store.create(case_id="c-ev-date", title="行政一审 · （2026）示7101行初5538号 · 诉丙局", track="judicial", stage="awaiting_reply")
+        c_evd = f1_store.get("c-ev-date")
+        c_evd["events"].append(
+            {"type": "official_doc_received", "event_date": "2026-12-30", "summary": "（2026）示7101行初5538号 行政裁定书"}
+        )
+        f1_store._write(c_evd)
+        chk_ev_date = mpr_mod.check_local_court_archive(
+            "【示例铁路运输法院】您在小程序收到（2026）示7101行初5538号行政裁定书已超2小时未查看。",
+            case_store=f1_store,
+            reference_date="2026-12-31",
+        )
+        check(
+            "FIX-01 归档判定识别 service.timestamp(含跨零点时区)/received_at/official_doc_received 且不被父目录旧日期误杀",
+            chk_tz_svc.get("status") == "ALREADY_ARCHIVED"
+            and chk_recv_at.get("status") == "ALREADY_ARCHIVED"
+            and chk_ev_date.get("status") == "ALREADY_ARCHIVED",
+            f"tz={chk_tz_svc} recv={chk_recv_at} evd={chk_ev_date}",
+        )
+
+        # FIX-02: watch_state.save_notify_state preserves concurrently resolved triage keys under file_lock
+        import watch_state as ws_mod
+
+        ws_path = tmp / "concurrent_notify_state.json"
+        initial_ns = ws_mod.load_notify_state(ws_path)
+        initial_ns["triage"] = [{"event_key": "k_race_1", "summary": "待分拣通知A"}, {"event_key": "k_race_2", "summary": "待分拣通知B"}]
+        ws_mod.save_notify_state(ws_path, initial_ns)
+        stale_snapshot = ws_mod.load_notify_state(ws_path)
+        resolved_state = ws_mod.resolve_triage_atomic(ws_path, f1_store, "k_race_1", case_id=None)
+        # Stale deadline_watch run saves its older in-memory triage list containing k_race_1
+        ws_mod.save_notify_state(ws_path, stale_snapshot)
+        reloaded_ns = ws_mod.load_notify_state(ws_path)
+        check(
+            "FIX-02 并发保存 watch_state 不会复活已通过按钮解决的分拣项",
+            isinstance(resolved_state, dict)
+            and [x["event_key"] for x in reloaded_ns["triage"]] == ["k_race_2"]
+            and "k_race_1" in reloaded_ns["resolved_triage_keys"],
+            f"reloaded={reloaded_ns}",
+        )
+
+        # FIX-03: SMS preserves long .court.gov.cn URL past 120 chars, reads docket into case_ref, and avoids prefix collision
+        long_url = "https://zxfw.court.gov.cn/zxfw/#/pagesAjkj/app/wssd/index?qdbh=" + ("a" * 32) + "&sdbh=" + ("b" * 32)
+        sms_f3, _ = dw.filter_legal_sms_messages(
+            [
+                {
+                    "receivedAtMs": 1798684269000,
+                    "text": f"【示例铁路运输法院】张某你好，请查收（2026）示7101行初5536号案件中你的送达文书：行政裁定书。请及时登录查看详情并点击链接查阅：{long_url}",
+                },
+                {
+                    "receivedAtMs": 1798684271000,
+                    "text": f"【示例铁路运输法院】张某你好，请查收（2026）示7101行初5537号案件中你的送达文书：行政裁定书。请及时登录查看详情并点击链接查阅：{long_url}",
+                },
+            ],
+            since_ms=1,
+        )
+        ev_f3_a = ceb._sms_event(sms_f3[0])
+        ev_f3_b = ceb._sms_event(sms_f3[1])
+        check(
+            "FIX-03 短信告警保留 120 字后法院链接、写入 docket 到 case_ref 且同前缀不同案号生成独立 event_key",
+            len(sms_f3) == 2
+            and long_url in sms_f3[0].get("text", "")
+            and ev_f3_a["case_ref"] == "（2026）示7101行初5536号"
+            and ev_f3_b["case_ref"] == "（2026）示7101行初5537号"
+            and ev_f3_a["event_key"] != ev_f3_b["event_key"],
+            f"a={ev_f3_a} b={ev_f3_b}",
+        )
+
+        # FIX-04: gd_ysqgk routes separately with source=gd_ysqgk, emits 20-working-day due alerts deduped per stage, survives quiet_messages
+        from adapters.gd_ysqgk import GdYsqgkAdapter
+
+        ysq_snap1 = {
+            "applications": [
+                {
+                    "apply_no": "YSQ20261201001",
+                    "organ": "示例市司法局",
+                    "title": "关于公开执法记录的申请",
+                    "status": "办理中",
+                    "submitted_at": "2026-12-01",
+                }
+            ]
+        }
+        ysq_alerts1 = GdYsqgkAdapter.summarize_application_updates(ysq_snap1, None, today=dt.date(2026, 12, 28))
+        ysq_snap2 = json.loads(json.dumps(ysq_snap1))
+        ysq_alerts2 = GdYsqgkAdapter.summarize_application_updates(ysq_snap2, ysq_snap1, today=dt.date(2026, 12, 28))
+        ysq_notices = list(qm_mod.notices("ysqgk", ysq_alerts1))
+        ysq_store = cs.CaseStateStore(tmp / "ysq_cases")
+        ysq_store.create(
+            case_id="case-ysq-01",
+            title="示例市司法局政府信息公开申请",
+            track="regulatory",
+            stage="awaiting_reply",
+            case_refs={"ysqgk_no": "YSQ20261201001"},
+        )
+        ysq_ns = ws_mod.load_notify_state(tmp / "ysq_ns.json")
+        ysq_ing = ceb.ingest_watch_events(ysq_store, ysqgk_alerts=ysq_alerts1, notify_state=ysq_ns, today=dt.date(2026, 12, 28))
+        ysq_case_events = ysq_store.get("case-ysq-01")["events"]
+        check(
+            "FIX-04 广东依申请公开独立源入库、20工作日临期/超期按阶段去重且通过 quiet_messages",
+            len(ysq_alerts1) == 1
+            and not ysq_alerts1[0].get("overdue")
+            and bool(ysq_alerts1[0].get("due_date"))
+            and ysq_alerts2 == []
+            and len(ysq_notices) == 1
+            and ysq_ing["ingested_count"] == 1
+            and any(ev.get("source") == "gd_ysqgk" for ev in ysq_case_events),
+            f"a1={ysq_alerts1} a2={ysq_alerts2} notices={ysq_notices} evs={ysq_case_events}",
+        )
+
+        # FIX-05: intake_official_doc honors LEGAL_CASES_DIR over LEGAL_CASES_ROOT
+        import intake_official_doc as iod_mod
+
+        iod_dir_a = tmp / "dir_a"
+        iod_dir_b = tmp / "dir_b"
+        iod_dir_a.mkdir()
+        iod_dir_b.mkdir()
+        iod_src = tmp / "official_ruling.txt"
+        iod_src.write_text("行政裁定书示例内容", encoding="utf-8")
+        iod_cases_state = tmp / "iod_state"
+        iod_st = cs.CaseStateStore(iod_cases_state)
+        iod_st.create(case_id="case-iod-01", title="示例行政案", track="judicial", stage="awaiting_reply")
+        with patch.dict(os.environ, {"LEGAL_CASES_DIR": str(iod_dir_a), "LEGAL_CASES_ROOT": str(iod_dir_b)}):
+            iod_res = iod_mod.intake_official_document(
+                case_id="case-iod-01",
+                file_paths=[iod_src],
+                doc_type="ruling",
+                service_date="2026-12-30",
+                delivery_channel="mail_ems",
+                state_dir=iod_cases_state,
+            )
+        archived_paths = [str(x) for x in (iod_res.get("archived_files") or [])]
+        check(
+            "FIX-05 intake_official_doc 优先读取 LEGAL_CASES_DIR",
+            bool(archived_paths) and all(str(iod_dir_a) in p for p in archived_paths),
+            f"archived={archived_paths!r}",
+        )
+
+        # FIX-06: sms_realtime_subscriber PAGE_SIZE=200, strips **, defers cursor/dedupe on failed card send, holds keyboard when recent chat
+        import chat_activity as ca_mod
+        import sms_backlog as sb_mod
+        import sms_realtime_subscriber as srs_mod
+
+        brief_clean = srs_mod.format_realtime_mail_briefing(
+            [],
+            [{"subject": "行政复议受理通知书", "from": "office@example.invalid", "summary": "**请于5日内补正**"}],
+        )
+        sb_rows = [{"receivedAtMs": 1000 + i, "text": f"m{i}"} for i in range(10)]
+        sb_sel, sb_alerts, sb_cur, _sb_note = sb_mod.batch(
+            sb_rows,
+            {"last_ts_ms": 0, "processed": {}, "retries": {}},
+            {},
+            None,
+            lambda page: {},
+            page_size=sb_mod.PAGE_SIZE,
+        )
+        rt_cursor_held = tmp / "rt_sub_held.json"
+        held_cards: list[tuple[str, dict | None]] = []
+        sub_held = srs_mod.RealtimeSmsSubscriber(
+            cursor_file=rt_cursor_held,
+            workspace=tmp,
+            env={"TELEGRAM_BOT_TOKEN": "tok-demo", "TELEGRAM_CHAT_ID": "999"},
+            portal_read_fn=lambda _ev: {
+                "ok": True,
+                "status": "AUTH_REQUIRED",
+                "advisor_card": "需要重新登录信访平台",
+                "reply_markup": {"inline_keyboard": [[{"text": "登录", "callback_data": "login:petition"}]]},
+            },
+        )
+        portal_task_stub = {
+            "target_url": "https://wsxf.gd.gov.cn",
+            "target_organ": "示例市司法局",
+            "submitted_date": "2026-12-20",
+            "query_code": "WT20261220001",
+        }
+        sub_held.push_webhook_payload({"sender": "10680001", "text": "【示例信访】您反映的事项已有新答复，请登录平台查询"}, now_ms=1798700000000)
+        with patch.object(srs_mod.mpr, "plan_portal_read_task", return_value=portal_task_stub), patch.object(
+            ca_mod, "recent", return_value=True
+        ), patch.object(
+            ca_mod, "hold", side_effect=lambda txt, kb=None: (held_cards.append((txt, kb)), True)[1]
+        ):
+            srs_res_held = sub_held.process_once(now=dt.datetime(2026, 12, 31, 14, 0, tzinfo=dw.TZ))
+        rt_cursor_fail = tmp / "rt_sub_fail.json"
+        sub_fail = srs_mod.RealtimeSmsSubscriber(
+            cursor_file=rt_cursor_fail,
+            workspace=tmp,
+            env={"TELEGRAM_BOT_TOKEN": "tok-demo", "TELEGRAM_CHAT_ID": "999"},
+            send_fn=lambda _t: False,
+            portal_read_fn=lambda _ev: {
+                "ok": True,
+                "status": "AUTH_REQUIRED",
+                "advisor_card": "需要重新登录信访平台",
+            },
+        )
+        sub_fail.push_webhook_payload({"sender": "10680001", "text": "【示例信访】您反映的事项已有新答复，请登录平台查询"}, now_ms=1798700000000)
+        with patch.object(srs_mod.mpr, "plan_portal_read_task", return_value=portal_task_stub), patch.object(
+            ca_mod, "recent", return_value=False
+        ):
+            srs_res_fail = sub_fail.process_once(now=dt.datetime(2026, 12, 31, 14, 0, tzinfo=dw.TZ))
+        check(
+            "FIX-06 实时订阅剥离星号、分页步长一致、活跃聊天暂存带按钮卡片且发送失败不推进游标也不记防重",
+            "**" not in brief_clean
+            and sb_cur["last_ts_ms"] == 1009
+            and len(held_cards) == 1
+            and held_cards[0][1] is not None
+            and srs_res_held.get("portal_cards_sent") == 1
+            and bool(sub_held._recent_portal_triggers)
+            and srs_res_fail.get("event") == "send_failed"
+            and not rt_cursor_fail.exists()
+            and not sub_fail._recent_portal_triggers,
+            f"brief={brief_clean!r} held={held_cards!r} res_held={srs_res_held} res_fail={srs_res_fail}",
         )
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print(f"\nCASE_EVENT_BUS SUMMARY: {passed}/{len(RESULTS)} tests passed")

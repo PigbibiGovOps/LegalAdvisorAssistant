@@ -207,7 +207,7 @@ _ARCHIVE_EVENT_KEYWORDS = ("归档", "签收", "送达", "已收", "裁定", "�
 
 def _parse_archive_date(value: Any) -> dt.date | None:
     if isinstance(value, dt.datetime):
-        return value.date()
+        return value.astimezone(ld.TZ).date() if value.tzinfo is not None else value.date()
     if isinstance(value, dt.date):
         return value
     if isinstance(value, (int, float)) and value > 1_000_000_000:
@@ -219,6 +219,16 @@ def _parse_archive_date(value: Any) -> dt.date | None:
     text = str(value or "").strip()
     if not text:
         return None
+    # Convert timezone-aware ISO timestamps (e.g. UTC received_at) to local legal TZ first.
+    if "T" in text or " " in text:
+        iso_cand = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+        try:
+            parsed_dt = dt.datetime.fromisoformat(iso_cand)
+            if parsed_dt.tzinfo is not None:
+                return parsed_dt.astimezone(ld.TZ).date()
+            return parsed_dt.date()
+        except ValueError:
+            pass
     m = _ARCHIVE_FULL_DATE_RE.search(text)
     if m:
         try:
@@ -232,6 +242,24 @@ def _parse_archive_date(value: Any) -> dt.date | None:
         except ValueError:
             return None
     return None
+
+
+def _latest_archive_date_in_text(value: Any) -> dt.date | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    found: list[dt.date] = []
+    for m in _ARCHIVE_FULL_DATE_RE.finditer(text):
+        try:
+            found.append(dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3))))
+        except ValueError:
+            continue
+    for m2 in _ARCHIVE_COMPACT_DATE_RE.finditer(text):
+        try:
+            found.append(dt.date(int(m2.group(1)), int(m2.group(2)), int(m2.group(3))))
+        except ValueError:
+            continue
+    return max(found) if found else None
 
 
 def _extract_sms_mentioned_date(raw: str, ref_day: dt.date) -> dt.date | None:
@@ -278,11 +306,19 @@ def _has_recent_archived_doc(
             continue
         ev_type = str(ev.get("type") or ev.get("event_type") or "")
         ev_summary = str(ev.get("summary") or "")
-        if ev_type not in {"court_delivery", "official_doc", "document_archived", "ruling"} and not any(
+        if ev_type not in {"court_delivery", "official_doc", "official_doc_received", "document_archived", "ruling"} and not any(
             kw in f"{ev_type} {ev_summary}" for kw in _ARCHIVE_EVENT_KEYWORDS
         ):
             continue
-        ev_day = _parse_archive_date(ev.get("at") or ev.get("date") or ev.get("ts") or ev.get("recorded_at"))
+        ev_day = _parse_archive_date(
+            ev.get("at")
+            or ev.get("event_date")
+            or ev.get("date")
+            or ev.get("ts")
+            or ev.get("recorded_at")
+            or ev.get("received_at")
+            or ev.get("service_date")
+        )
         if ev_day is not None and min_day <= ev_day <= max_day:
             return True
 
@@ -292,23 +328,43 @@ def _has_recent_archived_doc(
         blob = json.dumps(evd, ensure_ascii=False)
         if doc_stem not in blob:
             continue
-        explicit_doc_day = _parse_archive_date(evd.get("label")) or _parse_archive_date(evd.get("path"))
+        evd_path = str(evd.get("path") or "").strip()
+        service_days: list[dt.date] = []
+        d_evd_svc = _parse_archive_date(evd.get("service_date"))
+        if d_evd_svc is not None:
+            service_days.append(d_evd_svc)
+        for acq in evd.get("acquisitions") or []:
+            if isinstance(acq, dict):
+                d_acq_svc = _parse_archive_date(acq.get("service_date"))
+                if d_acq_svc is not None:
+                    service_days.append(d_acq_svc)
+                svc = acq.get("service")
+                if isinstance(svc, dict):
+                    for sfield in ("timestamp", "date", "received_at", "service_date"):
+                        d = _parse_archive_date(svc.get(sfield))
+                        if d is not None:
+                            service_days.append(d)
+        if service_days:
+            if any(min_day <= d <= max_day for d in service_days):
+                return True
+            continue
+        file_name = Path(evd_path).name if evd_path else ""
+        explicit_doc_day = _latest_archive_date_in_text(evd.get("label")) or _latest_archive_date_in_text(file_name)
         if explicit_doc_day is not None:
             if min_day <= explicit_doc_day <= max_day:
                 return True
             continue
         cand_days: list[dt.date] = []
-        for field in ("added_at", "recorded_at", "acquired_at", "at", "date", "ts"):
+        for field in ("received_at", "added_at", "recorded_at", "acquired_at", "at", "date", "ts"):
             d = _parse_archive_date(evd.get(field))
             if d is not None:
                 cand_days.append(d)
         for acq in evd.get("acquisitions") or []:
             if isinstance(acq, dict):
-                for field in ("at", "acquired_at", "recorded_at", "date", "ts"):
+                for field in ("received_at", "at", "acquired_at", "recorded_at", "date", "ts"):
                     d = _parse_archive_date(acq.get(field))
                     if d is not None:
                         cand_days.append(d)
-        evd_path = str(evd.get("path") or "").strip()
         if not cand_days and evd_path:
             try:
                 p = Path(evd_path).expanduser()
@@ -1211,6 +1267,12 @@ def execute_closed_loop_portal_intake(
             )
             bridge.save_post_login_resume(btn_spec, resume_prompt, resume_file=resume_file)
             kb = bridge.build_login_inline_keyboard(btn_spec, state=bridge_state)
+            if not kb.get("inline_keyboard"):
+                import chat_login as _cl
+
+                kb = _cl.retry(btn_spec, resume_prompt, portal_label)
+                if kb.get("inline_keyboard"):
+                    kb["inline_keyboard"][0][0]["text"] = f"🔐 点我开始登录（{portal_label}）"
             if kb.get("inline_keyboard"):
                 reply_markup = kb
         except Exception:
@@ -1218,14 +1280,19 @@ def execute_closed_loop_portal_intake(
 
         matter_desc = f"{sub_date} 反映的事项" if sub_date else "你反映的事项"
         lines = [
-            f"**收到答复通知 · {organ}**",
+            f"收到答复通知 · {organ}",
             f"• 动态：{organ}已对{matter_desc}出具处理意见（平台：{portal_label}）。",
         ]
         if dl_notes:
             lines.append(f"• 救济期限预估：{'；'.join(dl_notes)}")
-        lines.append(
-            "• 顾问把关：**核对意见书全文前请勿点击「满意度评价」**。该平台登录态已过期，点下方按钮扫一次粤信签，我会自动打开平台读取处理意见原文、入卷算期并给出下一步建议。"
-        )
+        if reply_markup:
+            lines.append(
+                "• 顾问把关：核对意见书全文前请勿点击「满意度评价」。该平台登录态已过期，点下方按钮扫一次粤信签，我会自动打开平台读取处理意见原文、入卷算期并给出下一步建议。"
+            )
+        else:
+            lines.append(
+                f"• 顾问把关：核对意见书全文前请勿点击「满意度评价」。该平台登录态已过期，直接回复「登录{portal_label}」我来打开扫码登录页，登好后会自动读取处理意见原文、入卷算期并给出下一步建议。"
+            )
         return {
             "ok": False,
             "status": "AUTH_REQUIRED",

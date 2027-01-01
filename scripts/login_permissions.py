@@ -107,6 +107,8 @@ def _waiting(q):
 def callback(cb, chat, answer, clear, launch=None):
     match = _owner_choice(cb, chat)
     if not match:
+        if answer and cb.get("id"):
+            best_effort(answer, cb["id"], "这个按钮已失效。")
         return
     allow = match[1] == "yes"
     q = _take_choice(match[2], allow)

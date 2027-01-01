@@ -239,6 +239,5 @@ def resumable(fn):
 
 
 def ack(update, answer, answers):
-    if not answer or update["callback_query"].get("data", "").startswith(("control:phone:", "triage:")):
-        return answer
-    return lambda *args: answers.append(args)
+    """Answer every callback immediately so Telegram's ~10s callback window never expires behind blocking I/O."""
+    return answer

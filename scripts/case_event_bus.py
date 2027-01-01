@@ -149,16 +149,20 @@ def match_case_id(
 def _sms_event(s: dict) -> dict:
     tag = str(s.get("tag") or "").strip()
     summary = str(s.get("summary") or s.get("preview") or "").strip()
+    full_text = str(s.get("text") or s.get("raw_text") or summary).strip()
+    case_ref = str(s.get("case_ref") or s.get("case_no") or s.get("docket") or "").strip()
+    event_date = str(s.get("date") or s.get("received_at") or "").strip()
     ev_type = "court_delivery" if progress.court_sms(s) else "legal_sms"
+    body_fp = hashlib.sha256(full_text.encode("utf-8")).hexdigest()[:16] if full_text else ""
     return {
         **progress.context_fields(s), "source": "sms",
         "event_type": ev_type,
-        "case_ref": str(s.get("case_ref") or s.get("case_no") or "").strip(),
-        "event_date": str(s.get("date") or s.get("received_at") or "").strip(),
+        "case_ref": case_ref,
+        "event_date": event_date,
         "summary": f"{tag}：{summary}" if tag and summary else (tag or summary),
-        "text_blob": f"{tag} {summary}",
+        "text_blob": " ".join(filter(None, (tag, case_ref, full_text))),
         "deadline_hint": s.get("deadline_hint", ""),
-        "event_key": _event_fingerprint("sms", ev_type, f"{tag}|{summary[:80]}"),
+        "event_key": _event_fingerprint("sms", ev_type, f"{tag}|{case_ref}|{event_date}|{summary[:80]}|{body_fp}"),
     }
 
 
@@ -209,6 +213,7 @@ def _build_events_from_watch(
     bounces: list[dict[str, Any]] | None = None,
     petition_alerts: list[dict[str, Any]] | None = None,
     consumer12315_alerts: list[dict[str, Any]] | None = None,
+    ysqgk_alerts: list[dict[str, Any]] | None = None,
     sms_alerts: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
@@ -291,6 +296,29 @@ def _build_events_from_watch(
             }
         )
 
+    for y in ysqgk_alerts or []:
+        if not isinstance(y, dict):
+            continue
+        tag = str(y.get("tag") or "").strip()
+        summary = str(y.get("summary") or "").strip()
+        case_ref = str(y.get("apply_no") or y.get("case_ref") or y.get("case_no") or "").strip()
+        organ = str(y.get("organ") or "").strip()
+        title = str(y.get("title") or y.get("subject") or "").strip()
+        ev_type = "ysqgk_reply" if "收到答复" in tag else "ysqgk_update"
+        events.append(
+            {
+                **progress.context_fields(y), "source": "gd_ysqgk",
+                "event_type": ev_type,
+                "event_date": str(y.get("date") or "").strip(),
+                "case_ref": case_ref,
+                "due_date": str(y.get("due_date") or "").strip(),
+                "summary": f"{tag}：{summary}" if tag else summary,
+                "text_blob": " ".join(filter(None, (organ, title, case_ref, tag, summary))),
+                "deadline_hint": str(y.get("deadline_hint") or "").strip(),
+                "event_key": _event_fingerprint("gd_ysqgk", ev_type, f"{case_ref}|{tag}|{summary[:80]}"),
+            }
+        )
+
     events.extend(_sms_event(s) for s in (sms_alerts or []) if isinstance(s, dict))
 
     return events
@@ -340,6 +368,20 @@ def _proposal_for_event(ev: dict[str, Any], *, case_id: str | None, deadline_inf
             "owner": "advisor",
             "action": "留存空白办结证据并按 B 级策略索要书面《处理意见书》（涉法涉诉走 12309/法院督察）",
             "due": due,
+            "summary": ev["summary"][:120],
+        }
+    if ev_type in {"ysqgk_reply", "ysqgk_update"}:
+        return {
+            "case_id": case_id or "",
+            "event_type": ev_type,
+            "risk_level": "C" if ev_type == "ysqgk_reply" or "超20工作日" in ev.get("summary", "") else "A",
+            "owner": "advisor",
+            "action": (
+                "核对政府信息公开答复书全文，评估是否依法公开或提起 60 日行政复议/6 个月行政诉讼"
+                if ev_type == "ysqgk_reply"
+                else "核查政府信息公开 20 工作日法定期限，超期未答复可评估提起不履行法定职责行政复议或诉讼"
+            ),
+            "due": due or str(ev.get("due_date") or ""),
             "summary": ev["summary"][:120],
         }
     if ev_type == "consumer12315_update":
@@ -486,6 +528,9 @@ def resolve_triage(store: cs.CaseStateStore, state: dict, prefix: str, *, case_i
     seen = state.setdefault("ingested_case_event_keys", [])
     if entry["event_key"] not in seen:
         seen.append(entry["event_key"])
+    resolved_keys = state.setdefault("resolved_triage_keys", [])
+    if entry["event_key"] not in resolved_keys:
+        resolved_keys.append(entry["event_key"])
 
 
 def _key(event):
@@ -506,6 +551,7 @@ def ingest_watch_events(
     bounces: list[dict[str, Any]] | None = None,
     petition_alerts: list[dict[str, Any]] | None = None,
     consumer12315_alerts: list[dict[str, Any]] | None = None,
+    ysqgk_alerts: list[dict[str, Any]] | None = None,
     sms_alerts: list[dict[str, Any]] | None = None,
     today: dt.date | None = None,
     notify_state: dict[str, Any] | None = None,
@@ -515,7 +561,7 @@ def ingest_watch_events(
     ref_day = today or dt.datetime.now(ld.TZ).date()
     events = _build_events_from_watch(
         replies=replies, bounces=bounces, petition_alerts=petition_alerts,
-        consumer12315_alerts=consumer12315_alerts, sms_alerts=sms_alerts,
+        consumer12315_alerts=consumer12315_alerts, ysqgk_alerts=ysqgk_alerts, sms_alerts=sms_alerts,
     )
     state = {} if notify_state is None else notify_state
     seen_list = list(state.get("ingested_case_event_keys") or [])
