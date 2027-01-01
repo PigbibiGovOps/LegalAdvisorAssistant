@@ -78,6 +78,10 @@ class GdYsqgkAdapter(BaseChannelAdapter):
             return env_url
         return self.portal_url
 
+    @property
+    def login_url(self) -> str:
+        return self._resolve_portal_url()
+
     def _is_logged_in_page(self, page: Any) -> bool:
         url = page.url.lower()
         on_login_page = (

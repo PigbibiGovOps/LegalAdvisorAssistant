@@ -608,12 +608,18 @@ def site_down_checks(check, root):
         u_apply = ysq._resolve_portal_url({"unit_id": "200019", "portal_mode": "apply"})
     with patch.dict(os.environ, {"GD_YSQGK_PORTAL_URL": "https://ysqgk.gd.gov.cn/200002/query"}):
         u_env = ysq._resolve_portal_url()
+        u_login = ysq.login_url
+        with patch("portal_login.smart_login_url", return_value={"ok": True, "status": "AUTH_OK"}) as smart_u:
+            channel_login.login(ysq, allow_human_fallback=False, fresh=True)
+        u_adaptive = smart_u.call_args[0][1] if smart_u.called else ""
     check("gd_ysqgk resolves live unit query URLs instead of bare error root",
           u_default == "https://ysqgk.gd.gov.cn/200001/query"
           and u_unit == "https://ysqgk.gd.gov.cn/200019/query"
           and u_apply == "https://ysqgk.gd.gov.cn/200019/index"
-          and u_env == "https://ysqgk.gd.gov.cn/200002/query",
-          (u_default, u_unit, u_apply, u_env))
+          and u_env == "https://ysqgk.gd.gov.cn/200002/query"
+          and u_login == "https://ysqgk.gd.gov.cn/200002/query"
+          and u_adaptive == "https://ysqgk.gd.gov.cn/200002/query",
+          (u_default, u_unit, u_apply, u_env, u_login, u_adaptive))
 
     # PetitionAdapter._quick_login detects maintenance pages immediately as site_down, and Shenzhen scrolls dialog controls.
     from quick_login import Incomplete
