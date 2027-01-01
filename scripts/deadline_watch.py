@@ -493,9 +493,11 @@ def filter_legal_sms_messages(messages: list[dict[str, Any]], *, since_ms: int) 
         matched = [kw for kw in LEGAL_SMS_KEYWORDS if kw in text or kw == source]
         if not matched:
             continue
+        if progress.is_non_substantive_court_reminder(text):
+            continue
         if (
             ("人民法院" in text or "12368" in f"{source} {text}")
-            and mpr.check_local_court_archive(text).get("status") == "ALREADY_ARCHIVED_CLOSED"
+            and mpr.check_local_court_archive(text, reference_date=ts or None).get("status") in {"ALREADY_ARCHIVED_CLOSED", "ALREADY_ARCHIVED"}
         ):
             continue
         clean_body = quiet.court_sms.strip_forward_envelope(text)
@@ -1516,8 +1518,31 @@ def build_notification(
     return quiet.assemble(lines, events, triage_entries, state if state is not None else {})
 
 
+_BTN_LEADING_COURT_RE = re.compile(
+    r"^[\u4e00-\u9fff]{2,20}(?:高级|中级|基层|铁路运输|互联网|知识产权|海事|金融)?人民法院[\s·\-—:：]+"
+)
+_BTN_LEADING_TRACK_RE = re.compile(
+    r"^(?:民事诉讼|行政诉讼|刑事诉讼|民事执行|行政复议|信访监督|政府信息公开)\s*[·\-—:：]\s*"
+)
+
+
+def _format_triage_button_title(raw_title: str, limit: int = 24) -> str:
+    """Keep the distinguishing matter/docket core instead of spending the button budget on a long court name."""
+    text = re.sub(r"\s+", " ", str(raw_title or "")).strip()
+    if not text:
+        return ""
+    for pattern in (_BTN_LEADING_TRACK_RE, _BTN_LEADING_COURT_RE):
+        cand = pattern.sub("", text).strip(" ·-—:：")
+        if len(cand) >= 6:
+            text = cand
+    trimmed_tail = re.sub(r"(?:一案)?(?:[（(](?:网上立案|在线立案)[）)])?$", "", text).strip(" ·-—:：")
+    if len(trimmed_tail) >= 6:
+        text = trimmed_tail
+    return _smart_trim(text, limit)
+
+
 def build_triage_inline_keyboard(triage_sent: list[dict[str, Any]], case_store: cs.CaseStateStore | None) -> dict[str, Any] | None:
-    """Build 1-tap Telegram buttons to assign a suggested case or ignore a single unmatched triage item."""
+    """Build 1-tap Telegram buttons to assign an active suggested case or ignore a single unmatched triage item."""
     if len(triage_sent) != 1:
         return None
     entry = triage_sent[0]
@@ -1531,8 +1556,9 @@ def build_triage_inline_keyboard(triage_sent: list[dict[str, Any]], case_store: 
         if len(cb_assign.encode("utf-8")) <= 64:
             try:
                 cand = case_store.get(suggested_cid)
-                title = _smart_trim(str(cand.get("title") or suggested_cid), 18)
-                rows.append([{"text": f"📁 归入：{title}", "callback_data": cb_assign}])
+                if str(cand.get("stage") or "").lower() != "closed":
+                    title = _format_triage_button_title(str(cand.get("title") or suggested_cid), 24)
+                    rows.append([{"text": f"📁 归入：{title}", "callback_data": cb_assign}])
             except Exception:
                 pass
     rows.append([{"text": "🙈 不用管这条", "callback_data": f"triage:drop:{prefix}"}])

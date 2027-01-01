@@ -2341,6 +2341,77 @@ def run_tests() -> None:
             and "demo-model" in menu_texts45[1],
             f"q={q_docket45!r} stage={stage_prefill45!r} ref={ref_xiang45!r} active={[c['case_id'] for c in active45]} dash={dash45!r} texts={menu_texts45!r}",
         )
+        # 46. Long-poll fails fast (retries=1, timeout=timeout_s+5) and triage callbacks acknowledge before clearing markup
+        import tg_client as tgc46
+        import deadline_watch as dw46
+
+        poll_calls46: list[tuple] = []
+        orig_tg_call46 = tgc46.tg_call
+        try:
+            def _fake_tg_call46(token, method, payload=None, timeout=40, retries=3):
+                poll_calls46.append((method, payload, timeout, retries))
+                return {"ok": True, "result": []}
+
+            tgc46.tg_call = _fake_tg_call46
+            tgc46.tg_poll_updates("tok", 100, 15)
+        finally:
+            tgc46.tg_call = orig_tg_call46
+
+        ns46_path = ws / "ns46.json"
+        ns46_path.write_text(
+            json.dumps(
+                {
+                    "triage": [
+                        {
+                            "event_key": "0000111100001111",
+                            "source": "email",
+                            "event_type": "email_reply",
+                            "summary": "测试待分拣回复",
+                            "deadline": None,
+                            "notified": True,
+                        }
+                    ],
+                    "ingested_case_event_keys": [],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        order46: list[str] = []
+        replies46: list[str] = []
+        orig_ns_path46 = dw46.default_notify_state_path
+        orig_cdir46 = os.environ.get("LEGAL_CASE_STATE_DIR")
+        try:
+            dw46.default_notify_state_path = lambda: ns46_path
+            os.environ["LEGAL_CASE_STATE_DIR"] = str(ws / "cases_46")
+            br.handle_callback_query(
+                {"id": "cb46", "data": "triage:drop:00001111", "message": {"chat": {"id": 999}, "message_id": 46}, "from": {"id": 999}},
+                allowed_chat_id="999",
+                state={"offset": 0, "conversation_id": None},
+                approval_store=store44,
+                send_text_fn=lambda _c, t: replies46.append(t),
+                answer_cb_fn=lambda _id, txt: order46.append(f"answer:{txt}"),
+                clear_markup_fn=lambda _c, _m: order46.append("clear"),
+            )
+        finally:
+            dw46.default_notify_state_path = orig_ns_path46
+            if orig_cdir46 is None:
+                os.environ.pop("LEGAL_CASE_STATE_DIR", None)
+            else:
+                os.environ["LEGAL_CASE_STATE_DIR"] = orig_cdir46
+        saved46 = json.loads(ns46_path.read_text(encoding="utf-8"))
+        check(
+            "BR-46 长轮询单次快速重连且分拣按钮先应答后清按钮并落盘忽略",
+            len(poll_calls46) == 1
+            and poll_calls46[0][0] == "getUpdates"
+            and poll_calls46[0][2] == 20
+            and poll_calls46[0][3] == 1
+            and order46 == ["answer:已处理", "clear"]
+            and saved46.get("triage") == []
+            and "0000111100001111" in saved46.get("ingested_case_event_keys", [])
+            and replies46 == ["好，这条动态已忽略，不再提醒。"],
+            f"poll={poll_calls46!r} order={order46!r} saved={saved46!r} replies={replies46!r}",
+        )
         import chat_login_checks
         chat_login_checks.run(ws, check)
         check_owner_replies(ws, shared_pdf, check)

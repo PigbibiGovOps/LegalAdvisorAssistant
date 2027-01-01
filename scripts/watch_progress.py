@@ -87,7 +87,10 @@ def waiting(text):
 
 
 def court_sms(row):
-    text = f"{row.get('tag', '')} {_raw_summary(row)}"
+    raw = _raw_summary(row)
+    if is_non_substantive_court_reminder(raw):
+        return False
+    text = f"{row.get('tag', '')} {raw}"
     return any(k in text for k in ("12368", "电子送达", "法院", "传票"))
 
 
@@ -155,11 +158,51 @@ def overdue(item, status, submitted, today):
 
 
 _PUSHPLUS_ENVELOPE = re.compile(
-    r"^(?:\d{3,15}[：:]\s*)?(?:短信转发\s*)?(?:标题[：:]\s*短信转发\s*)?(?:链接[：:]\s*https?://\S+\s*)?",
+    r"^(?:(?:\d{3,15}|[\u4e00-\u9fff]{1,8})[：:]\s*)?短信转发\s*(?:标题[：:]\s*短信转发\s*)?(?:链接[：:]\s*https?://\S+\s*)?"
+    r"|^(?:\d{3,15}[：:]\s*)?(?:标题[：:]\s*短信转发\s*)?(?:链接[：:]\s*https?://\S+\s*)?",
     re.I,
 )
+_PUSHPLUS_RAW_LINK = re.compile(r"短信转发.*https?://(?:www\.)?pushplus\.plus/shortMessage/", re.I)
 _URL_TOKEN = re.compile(r"https?://\S+", re.I)
 _RAW_DOCKET = re.compile(r"[（(〔\[]20\d\d[）)〕\]][\u4e00-\u9fff]{1,6}\d{1,5}[\u4e00-\u9fff]{1,4}\d+号")
+_UNCLOSED_DOCKET_RE = re.compile(r"[（(〔\[]20\d\d[）)〕\]][\u4e00-\u9fff]{1,6}\d{1,5}[\u4e00-\u9fff]{1,4}\d*$")
+_COURT_SOURCE_RE = re.compile(r"人民法院|法院|12368|数字法庭|法院在线服务|司法送达")
+_COURT_REMINDER_MARKER_RE = re.compile(r"温馨提醒|友情提示")
+_COURT_DELIVERY_ACTION_RE = re.compile(
+    r"送达|文书|裁定书?|判决书?|调解书?|决定书?|通知书|传票|开庭|补正|补交|补齐|补充材料|提交|举证|质证|答辩|缴费|交费|缴纳|立案|受理|驳回|执行|听证|签收|领取|查封|冻结|扣划|上诉|复议|起诉|撤诉|撤回|视为放弃|限期|逾期|截止|期限内|\d+\s*[个天日周月]|https?://"
+)
+_COURT_ACTUAL_DOC_RE = re.compile(r"送达|文书|裁定书?|判决书?|调解书?|决定书?|通知书|传票")
+_NESTED_COURT_HDR_RE = re.compile(r"^【[^】]{2,24}人民法院】\s*(?=[\u4e00-\u9fff]{2,20}人民法院)")
+_DUP_BRACKET_HDR_RE = re.compile(r"^【([^】]{2,24})】\s*(?=\1)")
+_MAIL_REPLY_PREFIX_RE = re.compile(r"^(?:(?:Re|Fwd|回复|转发)\s*[：:]\s*)+", re.I)
+
+
+def is_non_substantive_court_reminder(text: str) -> bool:
+    """True only for court courtesy or clipped '温馨提醒' SMS with no docket, document, duty, deadline, or URL."""
+    raw = " ".join(str(text or "").split())
+    body = _PUSHPLUS_ENVELOPE.sub("", raw).strip() or raw
+    if not body or not _COURT_SOURCE_RE.search(body) or not _COURT_REMINDER_MARKER_RE.search(body):
+        return False
+    if _RAW_DOCKET.search(body) or _COURT_DELIVERY_ACTION_RE.search(body):
+        return False
+    return True
+
+
+def is_truncated_pushplus_sms(entry: dict) -> bool:
+    """True for legacy 120-char PushPlus-envelope SMS records clipped mid-sentence or mid-docket."""
+    if not isinstance(entry, dict) or entry.get("source") != "sms":
+        return False
+    raw = " ".join(str(entry.get("raw_summary") or entry.get("summary") or "").split())
+    if not _PUSHPLUS_RAW_LINK.search(raw):
+        return False
+    body = _PUSHPLUS_ENVELOPE.sub("", raw).strip()
+    if not body or is_non_substantive_court_reminder(raw):
+        return True
+    if _UNCLOSED_DOCKET_RE.search(body):
+        return True
+    if body[-1] in (":", "：", ",", "，", "、", "（", "(", "【", "的", "于", "通", "请", "已"):
+        return True
+    return False
 
 
 def clean(text):
@@ -169,10 +212,20 @@ def clean(text):
     if stripped:
         value = stripped
     value = _URL_TOKEN.sub("", value)
+    value = _NESTED_COURT_HDR_RE.sub("", value)
+    value = _DUP_BRACKET_HDR_RE.sub("", value)
     value = value.replace("【", "").replace("】", " ")
+    value = _MAIL_REPLY_PREFIX_RE.sub("", value).strip()
     value = _RAW_DOCKET.sub("", value)
     value = _QUERY_CODE_RE.sub("", " ".join(value.split()))
-    return _ID.sub("", value).strip(" ·，：。｜（）,")[:52]
+    value = _ID.sub("", value).strip(" ·，：:；;。｜|,")
+    if value.startswith("（") and value.endswith("）") and value.count("（") == 1 and value.count("）") == 1:
+        value = value[1:-1].strip()
+    elif value.endswith("）") and value.count("）") > value.count("（"):
+        value = value.rstrip("）")
+    elif value.startswith("（") and value.count("（") > value.count("）"):
+        value = value.lstrip("（")
+    return value[:52]
 
 
 def subject(entry):
@@ -224,10 +277,11 @@ _TRIAGE_SOURCES = {
 
 def _triage_event_phrase(entry):
     ev_type = str(entry.get("event_type") or "")
+    source = str(entry.get("source") or "")
     text = str(entry.get("summary") or "")
     if ev_type == "email_bounce":
         return "邮件被退回"
-    if ev_type == "court_delivery":
+    if ev_type == "court_delivery" and (source in {"court", "court_online"} or _COURT_ACTUAL_DOC_RE.search(text)):
         return "有法院送达文书"
     if ev_type == "petition_blank_closure":
         return "显示已办结但未见书面答复"
@@ -240,6 +294,8 @@ def _triage_event_phrase(entry):
             return f"收到{tok}通知"
         if tok in ("开庭", "传票"):
             return "发来开庭通知"
+    if ev_type == "court_delivery":
+        return "有法院通知"
     if ev_type in ("petition_substantive_reply", "official_reply"):
         return "收到答复"
     return "有新通知"
@@ -260,18 +316,51 @@ def _triage_deadline_phrase(entry):
     return f"{label}截止 {dates[0]}"
 
 
+def _short_event_date(raw_date):
+    m = re.fullmatch(r"20\d{2}-(\d{2})-(\d{2})", str(raw_date or "").strip())
+    return f"{int(m.group(1))}月{int(m.group(2))}日" if m else ""
+
+
+def _triage_gist(entry, raw_name):
+    raw = str(entry.get("raw_summary") or "").strip()
+    if not raw or not clean(entry.get("subject")):
+        return ""
+    gist = clean(raw)
+    gist = re.sub(r"[。！？!?].*$", "", gist).strip(" ·，：:；;｜|（）(),")
+    if not gist or len(gist) < 6 or gist in raw_name or raw_name in gist:
+        return ""
+    if len(gist) > 36:
+        gist = gist[:35].rstrip(" ·，：:；;、") + "…"
+    return gist
+
+
 def question(entries):
     parts = []
     chosen = entries[:1] if entries and len(subject(entries[0])) >= 16 else entries[:2]
     for entry in chosen:
         src = _TRIAGE_SOURCES.get(str(entry.get("source") or ""), "")
         raw_name = subject(entry).strip("《》")
+        date_lbl = _short_event_date(entry.get("event_date"))
+        if date_lbl and date_lbl in raw_name:
+            date_lbl = ""
         titled = f"《{raw_name}》" if raw_name else "有条通知"
         what = _triage_event_phrase(entry)
-        item = f"{src}{titled}{what}" if what not in raw_name else f"{src}{titled}"
+        item = f"{date_lbl}{src}{titled}{what}" if what not in raw_name else f"{date_lbl}{src}{titled}"
         dl_note = _triage_deadline_phrase(entry)
         if dl_note:
             item += f"（{dl_note}）"
+        if len(chosen) == 1:
+            gist = _triage_gist(entry, raw_name)
+            if gist:
+                cand_item = f"{item}，摘要：{gist}"
+                cand_q = cand_item + "，我还没对上是哪件案子，归到哪件或不用管请告诉我？"
+                try:
+                    import quiet_messages as _qm
+                    if _qm.valid(cand_q):
+                        item = cand_item
+                except Exception:
+                    if len(cand_q) <= 170:
+                        item = cand_item
         if item not in parts:
             parts.append(item)
     return "、".join(parts) + "，我还没对上是哪件案子，归到哪件或不用管请告诉我？"

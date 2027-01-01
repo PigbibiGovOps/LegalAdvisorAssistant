@@ -35,7 +35,7 @@ from io_utils import atomic_write_json, file_lock  # noqa: E402
 import sms_backlog
 import court_sms
 import quiet_messages as quiet
-from watch_progress import waiting, important, describe
+from watch_progress import waiting, important, describe, is_non_substantive_court_reminder
 import submission_index
 import sms_relay as sr  # noqa: E402
 from tg_client import tg_send_text  # noqa: E402
@@ -138,9 +138,11 @@ def filter_candidate_sms(
         import muse_portal_reader as mpr
         if mpr.is_anonymous_12345_signal(sender, text, receipts=receipts):
             continue
+        if is_non_substantive_court_reminder(text):
+            continue
         if (
             ("人民法院" in text or "12368" in f"{sender} {text}")
-            and mpr.check_local_court_archive(text).get("status") == "ALREADY_ARCHIVED_CLOSED"
+            and mpr.check_local_court_archive(text, reference_date=ts or None).get("status") in {"ALREADY_ARCHIVED_CLOSED", "ALREADY_ARCHIVED"}
         ):
             continue
         compact = _candidate_text(text, receipts)

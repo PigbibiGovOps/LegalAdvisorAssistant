@@ -199,10 +199,133 @@ def _find_case_by_docket(docket: str, case_store: cs.CaseStateStore | None = Non
     return None
 
 
+_ARCHIVE_FULL_DATE_RE = re.compile(r"(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})")
+_ARCHIVE_COMPACT_DATE_RE = re.compile(r"(?<!\d)(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)")
+_ARCHIVE_MD_DATE_RE = re.compile(r"(?<!\d)(1[0-2]|0?[1-9])月([12]\d|3[01]|0?[1-9])日")
+_ARCHIVE_EVENT_KEYWORDS = ("归档", "签收", "送达", "已收", "裁定", "判决", "决定", "通知书", "调解书")
+
+
+def _parse_archive_date(value: Any) -> dt.date | None:
+    if isinstance(value, dt.datetime):
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    if isinstance(value, (int, float)) and value > 1_000_000_000:
+        sec = value / 1000.0 if value > 10_000_000_000 else float(value)
+        try:
+            return dt.datetime.fromtimestamp(sec, ld.TZ).date()
+        except Exception:
+            return None
+    text = str(value or "").strip()
+    if not text:
+        return None
+    m = _ARCHIVE_FULL_DATE_RE.search(text)
+    if m:
+        try:
+            return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+    m2 = _ARCHIVE_COMPACT_DATE_RE.search(text)
+    if m2:
+        try:
+            return dt.date(int(m2.group(1)), int(m2.group(2)), int(m2.group(3)))
+        except ValueError:
+            return None
+    return None
+
+
+def _extract_sms_mentioned_date(raw: str, ref_day: dt.date) -> dt.date | None:
+    cleaned = re.sub(r"[（(〔\[]20\d\d[）)〕\]]", " ", str(raw or ""))
+    full = _parse_archive_date(cleaned)
+    if full is not None:
+        return full
+    m = _ARCHIVE_MD_DATE_RE.search(cleaned)
+    if not m:
+        return None
+    month, day = int(m.group(1)), int(m.group(2))
+    try:
+        cand = dt.date(ref_day.year, month, day)
+    except ValueError:
+        return None
+    if cand > ref_day + dt.timedelta(days=30):
+        try:
+            cand = dt.date(ref_day.year - 1, month, day)
+        except ValueError:
+            return None
+    return cand
+
+
+def _has_recent_archived_doc(
+    matched_case: dict[str, Any],
+    doc_stem: str,
+    raw: str,
+    *,
+    reference_date: Any = None,
+) -> bool:
+    """Verify an active case actually archived this specific recent delivery (not an earlier ruling)."""
+    if not doc_stem:
+        return False
+    ref_day = _parse_archive_date(reference_date) or dt.datetime.now(ld.TZ).date()
+    sms_doc_day = _extract_sms_mentioned_date(raw, ref_day)
+    min_day = sms_doc_day if sms_doc_day is not None else (ref_day - dt.timedelta(days=7))
+    max_day = ref_day + dt.timedelta(days=7)
+
+    for ev in matched_case.get("events") or []:
+        if not isinstance(ev, dict):
+            continue
+        blob = json.dumps(ev, ensure_ascii=False)
+        if doc_stem not in blob:
+            continue
+        ev_type = str(ev.get("type") or ev.get("event_type") or "")
+        ev_summary = str(ev.get("summary") or "")
+        if ev_type not in {"court_delivery", "official_doc", "document_archived", "ruling"} and not any(
+            kw in f"{ev_type} {ev_summary}" for kw in _ARCHIVE_EVENT_KEYWORDS
+        ):
+            continue
+        ev_day = _parse_archive_date(ev.get("at") or ev.get("date") or ev.get("ts") or ev.get("recorded_at"))
+        if ev_day is not None and min_day <= ev_day <= max_day:
+            return True
+
+    for evd in matched_case.get("evidence") or []:
+        if not isinstance(evd, dict):
+            continue
+        blob = json.dumps(evd, ensure_ascii=False)
+        if doc_stem not in blob:
+            continue
+        explicit_doc_day = _parse_archive_date(evd.get("label")) or _parse_archive_date(evd.get("path"))
+        if explicit_doc_day is not None:
+            if min_day <= explicit_doc_day <= max_day:
+                return True
+            continue
+        cand_days: list[dt.date] = []
+        for field in ("added_at", "recorded_at", "acquired_at", "at", "date", "ts"):
+            d = _parse_archive_date(evd.get(field))
+            if d is not None:
+                cand_days.append(d)
+        for acq in evd.get("acquisitions") or []:
+            if isinstance(acq, dict):
+                for field in ("at", "acquired_at", "recorded_at", "date", "ts"):
+                    d = _parse_archive_date(acq.get(field))
+                    if d is not None:
+                        cand_days.append(d)
+        evd_path = str(evd.get("path") or "").strip()
+        if not cand_days and evd_path:
+            try:
+                p = Path(evd_path).expanduser()
+                if p.is_file():
+                    cand_days.append(dt.datetime.fromtimestamp(p.stat().st_mtime, ld.TZ).date())
+            except Exception:
+                pass
+        if any(min_day <= d <= max_day for d in cand_days):
+            return True
+    return False
+
+
 def check_local_court_archive(
     text: str,
     *,
     case_store: cs.CaseStateStore | None = None,
+    reference_date: Any = None,
 ) -> dict[str, Any]:
     """Cross-check a court SMS against local `CaseStateStore` before triggering redundant nags."""
     raw = str(text or "").strip()
@@ -229,14 +352,15 @@ def check_local_court_archive(
             ensure_ascii=False,
         )
         doc_stem = doc_kind.removesuffix("书")
-        has_archived_doc = bool(doc_stem and doc_stem in evidence_blob)
-        if (
-            _COURT_UNREAD_NAG_RE.search(raw)
-            and has_archived_doc
-            and str(matched_case.get("stage") or "").lower() == "closed"
-        ):
+        is_closed = str(matched_case.get("stage") or "").lower() == "closed"
+        has_archived_doc = (
+            bool(doc_stem and doc_stem in evidence_blob)
+            if is_closed
+            else _has_recent_archived_doc(matched_case, doc_stem, raw, reference_date=reference_date)
+        )
+        if _COURT_UNREAD_NAG_RE.search(raw) and has_archived_doc:
             return {
-                "status": "ALREADY_ARCHIVED_CLOSED",
+                "status": "ALREADY_ARCHIVED_CLOSED" if is_closed else "ALREADY_ARCHIVED",
                 "case_id": str(matched_case.get("case_id") or ""),
                 "court": court_name,
                 "docket": docket,

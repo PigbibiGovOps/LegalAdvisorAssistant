@@ -362,6 +362,223 @@ def run_tests() -> None:
             and not wp_mod.incomplete("petition", {"ok": True, "incomplete": False, "detail_failed": True}),
             f"docket={m_docket} nature={fb_nature} q={q_single} kb={kb_triage}",
         )
+
+        # UX-P1 regressions: clipped PushPlus SMS auto-prune, court reminder filtering, closed-case button guard & clear button titles
+        import muse_portal_reader as mpr_mod
+        import quiet_messages as qm_mod
+        import sms_daily_advisor as sda_mod
+
+        ux1_store = cs.CaseStateStore(tmp / "ux_p1_cases")
+        ux1_store.create(
+            case_id="closed-court-filing",
+            title="示例省示例市中级人民法院 张某诉示例区人民政府行政复议一案（网上立案）",
+            track="judicial",
+            stage="closed",
+        )
+        ux1_store.create(
+            case_id="active-court-filing",
+            title="示例省示例市中级人民法院 张某诉示例市市场监督管理局行政复议一案（网上立案）",
+            track="judicial",
+            stage="awaiting_reply",
+        )
+        ux1_store.create(
+            case_id="active-archived-exec",
+            title="民事执行 · （2026）示0304执9999号 · 诉某乙侵权执行",
+            track="judicial",
+            stage="awaiting_reply",
+        )
+        ux1_store.add_event(
+            "active-archived-exec",
+            event_type="court_delivery",
+            summary="已代签收归档：（2026）示0304执9999号执行裁定书",
+            source="court_online",
+            at="2026-12-29T09:00:00+08:00",
+        )
+        ux1_store.create(
+            case_id="active-stale-exec",
+            title="民事执行 · （2026）示0304执7777号 · 诉某丙侵权执行",
+            track="judicial",
+            stage="awaiting_reply",
+        )
+        ux1_store.add_event(
+            "active-stale-exec",
+            event_type="court_delivery",
+            summary="已代签收归档：（2026）示0304执7777号执行裁定书",
+            source="court_online",
+            at="2026-01-10T10:00:00+08:00",
+        )
+        ux1_store.add_evidence(
+            "active-stale-exec",
+            evidence_id="ev_7777",
+            path=str(tmp / "2026-01-10_exec_7777.pdf"),
+            sha256="c" * 64,
+            size=512,
+            kind="pdf",
+            label="2026-01-10 示例区人民法院执行裁定书（2026）示0304执7777号",
+        )
+        active_arch_chk = mpr_mod.check_local_court_archive(
+            "【示例市中级人民法院】示例区人民法院温馨提醒:您在“示例数字法庭”小程序收到的（2026）示0304执9999号的裁定书等送达文书已超2小时未查看，请及时登录查看。",
+            case_store=ux1_store,
+            reference_date="2026-12-29",
+        )
+        stale_arch_chk = mpr_mod.check_local_court_archive(
+            "【示例市中级人民法院】示例区人民法院温馨提醒:您在“示例数字法庭”小程序收到的（2026）示0304执7777号的裁定书等送达文书已超2小时未查看，请及时登录查看。",
+            case_store=ux1_store,
+            reference_date="2026-12-29",
+        )
+        newer_date_chk = mpr_mod.check_local_court_archive(
+            "【示例市中级人民法院】示例区人民法院温馨提醒:您在“示例数字法庭”小程序收到的12月31日（2026）示0304执9999号的裁定书已超2小时未查看，请及时登录查看。",
+            case_store=ux1_store,
+            reference_date="2026-12-31",
+        )
+        non_court_duty_keep = not wprog_mod.is_non_substantive_court_reminder(
+            "【行政复议中心】温馨提醒：请在7日内提交申请表，逾期视为放弃。"
+        )
+        court_duty_keep = not wprog_mod.is_non_substantive_court_reminder(
+            "【示例区人民法院】温馨提醒：请在7日内提交申请表，逾期视为放弃。"
+        )
+        filtered_sms, _ = dw.filter_legal_sms_messages(
+            [
+                {
+                    "receivedAtMs": 3000,
+                    "text": "【示例市中级人民法院】示例区人民法院温馨提醒:",
+                },
+                {
+                    "receivedAtMs": 4000,
+                    "text": "【示例市中级人民法院】示例区人民法院温馨提醒：假期暂停对外接待。",
+                },
+                {
+                    "receivedAtMs": 4500,
+                    "text": "【行政复议中心】温馨提醒：请在7日内提交申请表，逾期视为放弃。",
+                },
+                {
+                    "receivedAtMs": 5000,
+                    "text": "【示例市中级人民法院】示例区人民法院温馨提醒:您在“示例数字法庭”小程序收到的（2026）示0305民初88888号的裁定书已送达，请登录查看。",
+                },
+            ],
+            since_ms=1000,
+        )
+        sda_cands, _, _ = sda_mod.filter_candidate_sms(
+            [
+                {"receivedAtMs": 3000, "text": "【示例市中级人民法院】示例区人民法院温馨提醒:"},
+                {"receivedAtMs": 3500, "text": "【行政复议中心】温馨提醒：请在7日内提交申请表，逾期视为放弃。"},
+                {
+                    "receivedAtMs": 4000,
+                    "text": "【示例市中级人民法院】示例区人民法院温馨提醒:您在“示例数字法庭”小程序收到的（2026）示0305民初88888号的裁定书已送达，请登录查看。",
+                },
+            ],
+            since_ms=1000,
+        )
+        legacy_sms_path = tmp / "legacy_sms_triage.json"
+        legacy_sms_path.write_text(
+            json.dumps(
+                {
+                    "triage": [
+                        {
+                            "event_key": "item_01",
+                            "source": "sms",
+                            "event_type": "court_delivery",
+                            "raw_summary": "短信转发 标题：短信转发 链接：https://www.pushplus.plus/shortMessage/aaa111 【示例市中级人民法院】示例区人民法院温馨提醒:",
+                            "summary": "12368：短信转发 标题：短信转发 链接：https://www.pushplus.plus/shortMessage/aaa111 【示例市中级人民法院】示例区人民法院温馨提醒:",
+                            "first_seen": "2026-12-28",
+                            "due_date": "",
+                            "notified": False,
+                        },
+                        {
+                            "event_key": "item_02",
+                            "source": "sms",
+                            "event_type": "court_delivery",
+                            "raw_summary": "短信转发 标题：短信转发 链接：https://www.pushplus.plus/shortMessage/bbb222 【示例市中级人民法院】张某,（2026）示0304执21",
+                            "summary": "12368：短信转发 标题：短信转发 链接：https://www.pushplus.plus/shortMessage/bbb222 【示例市中级人民法院】张某,（2026）示0304执21",
+                            "first_seen": "2026-12-28",
+                            "due_date": "",
+                            "notified": False,
+                        },
+                        {
+                            "event_key": "item_03",
+                            "source": "sms",
+                            "event_type": "court_delivery",
+                            "raw_summary": "【示例市中级人民法院】示例区人民法院温馨提醒:您在“示例数字法庭”小程序收到的（2026）示0304执9999号的裁定书等送达文书已超2小时未查看，请及时登录查看。",
+                            "summary": "12368：【示例市中级人民法院】示例区人民法院温馨提醒:您在“示例数字法庭”小程序收到的（2026）示0304执9999号的裁定书等送达文书已超2小时未查看，请及时登录查看。",
+                            "text_blob": "12368 （2026）示0304执9999号 裁定书 已超2小时未查看",
+                            "first_seen": "2026-12-29",
+                            "due_date": "",
+                            "suggested_case_id": "closed-court-filing",
+                            "notified": False,
+                        },
+                        {
+                            "event_key": "item_04",
+                            "source": "womail",
+                            "event_type": "official_reply",
+                            "subject": "Re:政府信息公开申请（示例酒店食品经营许可）",
+                            "raw_summary": "示例行政公署不予直接办理，指引改向示例市人民政府依申请公开网址申请",
+                            "summary": "示例行政公署｜示例行政公署不予直接办理，指引改向示例市人民政府依申请公开网址申请",
+                            "text_blob": "示例行政公署 政府信息公开申请 示例酒店食品经营许可",
+                            "event_date": "2026-12-30",
+                            "first_seen": "2026-12-30",
+                            "due_date": "",
+                            "suggested_case_id": "closed-court-filing",
+                            "notified": False,
+                        },
+                    ],
+                    "matching_attempts": {"item_01": ["sig", ""]},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        loaded_sms_ns = dw.load_notify_state(legacy_sms_path)
+        ceb.ingest_watch_events(ux1_store, notify_state=loaded_sms_ns, today=dt.date(2027, 1, 1))
+        remaining_keys = [e["event_key"] for e in loaded_sms_ns["triage"]]
+        cleaned_nested = wprog_mod.clean("【示例省示例市中级人民法院】示例省示例市甲区人民法院温馨提醒:")
+        non_doc_court_phrase = wprog_mod._triage_event_phrase(
+            {"source": "sms", "event_type": "court_delivery", "summary": "12368：示例区人民法院提示联系书记员"}
+        )
+        q_womail = wprog_mod.question(loaded_sms_ns["triage"])
+        kb_closed = dw.build_triage_inline_keyboard(
+            [{"event_key": "000011112222", "suggested_case_id": "closed-court-filing"}], ux1_store
+        )
+        kb_active = dw.build_triage_inline_keyboard(
+            [{"event_key": "000011112222", "suggested_case_id": "active-court-filing"}], ux1_store
+        )
+        fuzzy_closed_skip = ceb.match_case_id(
+            ux1_store,
+            text_blob="示例省示例市中级人民法院 张某诉示例区人民政府行政复议",
+        )
+        check(
+            "UX-P1 截断PushPlus短信与近期已归档催看自动消项、旧归档不误抑新裁定、非法院及含限期义务提醒保留、双法院冒号清洗与按钮优化",
+            active_arch_chk.get("status") == "ALREADY_ARCHIVED"
+            and stale_arch_chk.get("status") == "MINIPROGRAM_ONLY_NEEDS_EXPORT"
+            and newer_date_chk.get("status") == "MINIPROGRAM_ONLY_NEEDS_EXPORT"
+            and non_court_duty_keep
+            and court_duty_keep
+            and len(filtered_sms) == 2
+            and any("提交申请表" in item["preview"] for item in filtered_sms)
+            and any("88888号" in item["preview"] for item in filtered_sms)
+            and len(sda_cands) == 2
+            and remaining_keys == ["item_04"]
+            and "item_01" in loaded_sms_ns["ingested_case_event_keys"]
+            and "item_02" in loaded_sms_ns["ingested_case_event_keys"]
+            and "item_03" in loaded_sms_ns["ingested_case_event_keys"]
+            and len(ux1_store.get("active-archived-exec")["events"]) == 2
+            and loaded_sms_ns["triage"][0]["suggested_case_id"] is None
+            and cleaned_nested == "示例省示例市甲区人民法院温馨提醒"
+            and ":" not in cleaned_nested
+            and non_doc_court_phrase == "有法院通知"
+            and "12月30日邮箱《政府信息公开申请（示例酒店食品经营许可）》" in q_womail
+            and "Re:" not in q_womail
+            and "摘要：" in q_womail
+            and qm_mod.valid(q_womail)
+            and kb_closed is not None
+            and len(kb_closed["inline_keyboard"]) == 1
+            and kb_active is not None
+            and len(kb_active["inline_keyboard"]) == 2
+            and "市场监督管理局行政复议" in kb_active["inline_keyboard"][0][0]["text"]
+            and "中级人民法院" not in kb_active["inline_keyboard"][0][0]["text"]
+            and fuzzy_closed_skip != ("closed-court-filing", "fuzzy"),
+            f"arch={active_arch_chk} filt={filtered_sms} rem={remaining_keys} cleaned={cleaned_nested!r} "
+            f"phrase={non_doc_court_phrase!r} q={q_womail!r} kb_c={kb_closed} kb_a={kb_active} fuzzy={fuzzy_closed_skip}",
+        )
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print(f"\nCASE_EVENT_BUS SUMMARY: {passed}/{len(RESULTS)} tests passed")
     if passed != len(RESULTS):
