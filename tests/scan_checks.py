@@ -280,6 +280,7 @@ def run(check, root):
     delayed(check, root)
     cli(check, root)
     carry(check, root)
+    site_down_checks(check, root)
 
 
 def _consumer(root, body, page_text, slow=False, signed=False):
@@ -529,3 +530,117 @@ def carry(check, root):
     check("Failed delivery retains renewal scheduling without acknowledging the warning",
           pending["renew_first"] == "petition" and pending["reauth_backoff"] == state["reauth_backoff"]
           and not pending["poll_failures"])
+
+
+def site_down_checks(check, root):
+    """Error/maintenance pages never downgrade sessions to AUTH_REQUIRED or trigger login buttons."""
+    import channel_login
+    import session_manager
+    from adapters.court_online import CourtOnlineAdapter
+    from adapters.gd_ysqgk import GdYsqgkAdapter
+    from adapters.petition import PetitionAdapter
+
+    def _error_browser(title, body, status=200):
+        ctx = MagicMock()
+        ctx.cookies.return_value = []
+        page = MagicMock()
+        page.url = "https://ysqgk.gd.gov.cn/"
+        page.title.return_value = title
+        page.inner_text.return_value = body
+        empty_loc = control()
+        page.locator.return_value = empty_loc
+        page.goto.return_value = SimpleNamespace(status=status, ok=(200 <= status < 400))
+        ctx.pages = [page]
+        pw = MagicMock()
+        pw.chromium.launch_persistent_context.return_value = ctx
+        return SimpleNamespace(sync_playwright=lambda: nullcontext(pw))
+
+    mgr = session_manager.SessionManager(root / "site-down-sess")
+    mgr.write_metadata("gd_ysqgk", status="AUTH_OK", auth_method="persistent_profile", note="ok")
+    ysq = GdYsqgkAdapter(session_mgr=mgr)
+    err_api = _error_browser("出错了", "错误原因：找不到此页面", status=200)
+    with patch.dict(sys.modules, {"playwright.sync_api": err_api}), \
+            patch.object(session_manager, "resolve_chromium_bin", return_value="/usr/bin/chromium"):
+        chk = ysq.check_session()
+        fetched = ysq.fetch_applications(limit=10)
+    saved_meta = mgr.read_metadata("gd_ysqgk")
+    check("gd_ysqgk error page returns SITE_DOWN and preserves existing AUTH_OK metadata",
+          chk.get("status") == "SITE_DOWN" and chk.get("reason") == "site_down"
+          and fetched.get("ok") is False and fetched.get("status") == "SITE_DOWN"
+          and fetched.get("reason") == "site_down" and saved_meta.get("status") == "AUTH_OK",
+          (chk, fetched, saved_meta))
+
+    # Sibling adapters (petition & court_online) also return SITE_DOWN without clobbering AUTH_OK.
+    mgr.write_metadata("petition_guangdong", status="AUTH_OK", auth_method="persistent_profile", note="ok")
+    mgr.write_metadata("court_online", status="AUTH_OK", auth_method="persistent_profile", note="ok")
+    pet = PetitionAdapter(region="guangdong", session_mgr=mgr)
+    crt = CourtOnlineAdapter(session_mgr=mgr)
+    gw_api = _error_browser("502 Bad Gateway", "502 Bad Gateway", status=502)
+    with patch.dict(sys.modules, {"playwright.sync_api": gw_api}), \
+            patch.object(session_manager, "resolve_chromium_bin", return_value="/usr/bin/chromium"):
+        pet_chk = pet.check_session()
+        crt_chk = crt.check_session()
+    check("Sibling petition and court_online check_session return SITE_DOWN on 502 without clobbering metadata",
+          pet_chk.get("status") == "SITE_DOWN" and crt_chk.get("status") == "SITE_DOWN"
+          and mgr.read_metadata("petition_guangdong").get("status") == "AUTH_OK"
+          and mgr.read_metadata("court_online").get("status") == "AUTH_OK",
+          (pet_chk, crt_chk))
+
+    # channel_login.login short-circuits on SITE_DOWN without launching adaptive login.
+    with patch.object(ysq, "check_session", return_value=dict(status="SITE_DOWN", reason="site_down")), \
+            patch("portal_login.smart_login_url") as smart:
+        res_login = channel_login.login(ysq, allow_human_fallback=False)
+    check("channel_login.login stops on SITE_DOWN without launching adaptive login",
+          res_login.get("status") == "SITE_DOWN" and res_login.get("reason") == "site_down" and not smart.called,
+          res_login)
+
+    # watch_polling clears stale auth_expired on direct SITE_DOWN and never emits a login button even after 48h+.
+    reauth_calls = []
+    state_direct = {"auth_expired": {"gd_ysqgk": {"first_seen": 10}}}
+    with patch.object(polling.time, "time", return_value=100) as clk, \
+            patch.object(trace, "private_dir", return_value=root):
+        with trace.scan():
+            snap_d, _ = polling._poll_channel(
+                "gd_ysqgk", ysq,
+                lambda: dict(ok=False, status="SITE_DOWN", reason="site_down", applications=[]),
+                lambda: reauth_calls.append(1) or AUTH,
+                credentials=True, prior_poll=True, state=state_direct, dry_run=False,
+            )
+            clk.return_value = 100 + 200000
+            polling._poll_result("gd_ysqgk", snap_d["status"], state_direct, configured=True)
+        lines_d = []
+        kb_d = polling.due_gaps(state_direct, lines_d, 3)
+        watch_phases = trace.read("watch")[-1]["phases"]
+    check("Direct SITE_DOWN skips reauth, clears stale auth_expired, suppresses login button, traces site_down",
+          not reauth_calls and snap_d.get("status") == "SITE_DOWN"
+          and "gd_ysqgk" not in state_direct.get("auth_expired", {})
+          and kb_d is None and all("登录已过期" not in ln for ln in lines_d)
+          and any(p.get("channel") == "gd_ysqgk" and p.get("reason") == "site_down" for p in watch_phases),
+          (reauth_calls, state_direct, lines_d, kb_d, watch_phases))
+
+    # When read() returns AUTH_REQUIRED and reauth() hits site_down, watch_polling downgrades to SITE_DOWN + backoff.
+    state_reauth = {"renew_first": "gd_ysqgk"}
+    with patch.object(polling.time, "time", return_value=500) as clk, \
+            patch.object(trace, "private_dir", return_value=root):
+        with trace.scan():
+            snap_r, _ = polling._poll_channel(
+                "gd_ysqgk", ysq,
+                lambda: dict(AUTH),
+                lambda: dict(ok=False, status="AUTH_REQUIRED", reason="site_down"),
+                credentials=True, prior_poll=True, state=state_reauth, dry_run=False,
+            )
+            clk.return_value = 500 + 200000
+            polling._poll_result("gd_ysqgk", snap_r["status"], state_reauth, configured=True)
+        lines_r = []
+        kb_r = polling.due_gaps(state_reauth, lines_r, 3)
+        trace.login_way("gd_ysqgk", "quick", "site_down")
+        way_entries = trace.read("login-ways", 5)
+    check("Reauth site_down converts status to SITE_DOWN, records backoff, suppresses login button & keeps trace",
+          snap_r.get("status") == "SITE_DOWN" and snap_r.get("renewal") == "site_down"
+          and "renew_first" not in state_reauth
+          and state_reauth.get("reauth_backoff", {}).get("gd_ysqgk", {}).get("consecutive_failures") == 1
+          and "gd_ysqgk" not in state_reauth.get("auth_expired", {})
+          and kb_r is None and all("登录已过期" not in ln for ln in lines_r)
+          and way_entries and way_entries[-1]["result"] == "site_down"
+          and trace._outcome({"ok": False, "status": "SITE_DOWN", "reason": "site_down"}) == "site_down",
+          (snap_r, state_reauth, lines_r, kb_r, way_entries))

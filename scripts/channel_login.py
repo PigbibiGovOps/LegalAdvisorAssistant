@@ -91,8 +91,12 @@ def login(adapter, *, allow_human_fallback=True, notify_photo_fn=None, notify_te
     import portal_login
     key = getattr(adapter, "session_key", adapter.channel_id)
     url = getattr(adapter, "login_origin_url", None) or getattr(adapter, "login_url", None) or adapter.portal_url
-    if not fresh and verified(adapter):
-        return dict(ok=True, status="AUTH_OK", channel=key, method="persistent_profile")
+    if not fresh:
+        probed = check(adapter)
+        if probed.get("status") == "AUTH_OK" and probed.get("auth_method") != "public_form_no_login":
+            return dict(ok=True, status="AUTH_OK", channel=key, method="persistent_profile")
+        if probed.get("status") == "SITE_DOWN" or probed.get("reason") == "site_down":
+            return dict(ok=False, status="SITE_DOWN", channel=key, reason="site_down")
     env = dict(os.environ)
     if not allow_human_fallback:
         env["ADVISOR_AUTONOMOUS_MODE"] = "1"
@@ -150,6 +154,7 @@ def _try_way(fn, way, site, adapter, current):
         result = dict(ok=False, status="AUTH_REQUIRED", channel=key)
         reason = quick_login.failure(exc)
         if reason == "site_down":
+            result["status"] = "SITE_DOWN"
             result["reason"] = "site_down"
     if reason == "account" or site.budget.account_error:
         site.stop_password()
@@ -208,12 +213,7 @@ def run(site, mgr, adapter, current, general):
         if result.get("status") == "AUTH_OK" or site.budget.account_error:
             return result
         if result.get("reason") == "site_down":
-            try:
-                adapter.sessions.write_metadata(site.channel, status="AUTH_REQUIRED", auth_method="",
-                                                note="网站暂时打不开，稍后自动重试")
-            except Exception:
-                pass
-            return result
+            return dict(result, status="SITE_DOWN", reason="site_down")
     res = _try_way(general, "general", site, adapter, current)
     return _maybe_auto_register_gov_site(res, site, mgr, current, general)
 

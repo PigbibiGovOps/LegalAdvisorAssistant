@@ -11,6 +11,7 @@ from typing import Any
 from submission_evidence import adapter_receipt
 from approval_files import execution_record, file_scope, prepared_files
 import channel_login
+import login_feedback
 import private_trace as trace
 import approval_store as aps
 import legal_deadlines as ld
@@ -169,7 +170,7 @@ class GdYsqgkAdapter(BaseChannelAdapter):
             try:
                 self.sessions.restore_browser(ctx, self.channel_id)
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
-                page.goto(self.portal_url, wait_until="domcontentloaded", timeout=30000)
+                resp = page.goto(self.portal_url, wait_until="domcontentloaded", timeout=30000)
                 page.wait_for_timeout(2000)
                 if self._is_logged_in_page(page):
                     self.sessions.save_session_state(self.channel_id, ctx, page.url)
@@ -179,6 +180,15 @@ class GdYsqgkAdapter(BaseChannelAdapter):
                         auth_method="persistent_profile",
                         note=f"{self.display_name}持久会话有效",
                     )
+                if login_feedback.page_site_down(page, resp):
+                    return {
+                        "channel": self.channel_id,
+                        "status": "SITE_DOWN",
+                        "reason": "site_down",
+                        "auth_method": "site_down",
+                        "note": f"{self.display_name}网站暂时打不开，稍后自动重试",
+                        "last_checked_at": int(time.time()),
+                    }
                 return self.sessions.write_metadata(
                     self.channel_id,
                     status="AUTH_REQUIRED",
@@ -233,9 +243,18 @@ class GdYsqgkAdapter(BaseChannelAdapter):
                         received.add("invalid")
 
                 page.on("response", _on_resp)
-                page.goto(self.portal_url, wait_until="domcontentloaded", timeout=30000)
+                resp = page.goto(self.portal_url, wait_until="domcontentloaded", timeout=30000)
                 page.wait_for_timeout(2500)
                 if not self._is_logged_in_page(page):
+                    if login_feedback.page_site_down(page, resp):
+                        return {
+                            "ok": False,
+                            "status": "SITE_DOWN",
+                            "reason": "site_down",
+                            "channel": self.channel_id,
+                            "detail": f"{self.display_name}网站暂时打不开，稍后自动重试",
+                            "applications": [],
+                        }
                     return {
                         "ok": False,
                         "status": "AUTH_REQUIRED",

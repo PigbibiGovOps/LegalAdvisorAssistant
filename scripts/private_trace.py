@@ -20,7 +20,7 @@ _END = contextvars.ContextVar("poll_end", default=None)
 _RUNTIME = contextvars.ContextVar("runtime", default=None)
 BUDGET = {"court_online": 65, "petition": 150, "12315": 65, "womail": 30, "sms": 15, "leads": 8}
 _PHASES = {"cases", "deliveries", "filings", "notices", "list", "detail", "download", "poll", "login"}
-_REASONS = {"advanced", "visible", "backoff", "refused", "maintenance", "signed_out", "missing_key", "missing_response",
+_REASONS = {"advanced", "visible", "backoff", "refused", "maintenance", "site_down", "signed_out", "missing_key", "missing_response",
             "invalid_row", "navigation", "preview", "unavailable", "ok", "timeout", "failed", "auth", "missing", "partial", "skipped", "stalled", "no_next", "invalid"}
 _FIELDS = {"account", "password", "phone", "picture_code", "sms_code"}
 _METHODS = {"sms", "password", "qr", "persistent_profile", "takeover", "auto"}
@@ -77,7 +77,7 @@ def login_way(channel, way, reason):
     from login_sites import _config
     if channel not in _config()["credential_sites"] or way not in ("quick", "general"):
         return
-    if reason not in {"ok", "account", "exception", "timeout", "page_changed", "auth_required",
+    if reason not in {"ok", "account", "exception", "timeout", "page_changed", "auth_required", "site_down",
                       "frequent", "register", "ambiguous", "silent",
                       "picture_code", "sms", "unverified", "attempt_limit", "unavailable", "origin", "challenge"}:
         reason = "auth_required"
@@ -123,10 +123,12 @@ def trace_login(fn):
                 row["method"] = result["method"]
             if result.get("ok"):
                 row["ended"] = "signed"
-            elif result.get("reason") in ("origin", "password_limit"):
+            elif result.get("reason") in ("origin", "password_limit", "site_down"):
                 row["ended"] = result["reason"]
             if row["reason"] == "error" or result.get("ok"):
-                row["reason"] = "ok" if result.get("ok") else "auth_required"
+                row["reason"] = "ok" if result.get("ok") else (
+                    "site_down" if result.get("reason") == "site_down" else "auth_required"
+                )
             return result
         finally:
             _LOGIN.reset(token)
@@ -134,7 +136,7 @@ def trace_login(fn):
     return logged
 
 
-LOGIN_ENDS = {"signed", "planner_unavailable", "time", "steps", "rejected", "owner_needed", "password_limit", "origin"}
+LOGIN_ENDS = {"signed", "planner_unavailable", "time", "steps", "rejected", "owner_needed", "password_limit", "origin", "site_down"}
 LOGIN_PAGES = {"form", "second_factor", "identity_choice", "face", "qr", "bind", "change_password",
                "terms", "captcha", "error", "loading", "home_signed_out", "home_unclear"}
 
@@ -312,6 +314,8 @@ def phase(name, allowance):
 
 def _outcome(value):
     if isinstance(value, dict) and "ok" in value and not value["ok"]:
+        if value.get("status") == "SITE_DOWN" or value.get("reason") == "site_down":
+            return "site_down"
         return "auth" if value.get("status") == "AUTH_REQUIRED" else "failed"
     if isinstance(value, dict) and (value.get("incomplete") or value.get("detail_failed")):
         return "partial"

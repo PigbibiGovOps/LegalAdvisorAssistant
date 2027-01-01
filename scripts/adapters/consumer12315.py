@@ -24,6 +24,7 @@ from approval_web_payload import goal_fields
 from submission_evidence import adapter_receipt, confirmed_execution, execution_receipt
 from approval_files import execution_record, file_scope, prepared_files
 import channel_login
+import login_feedback
 import ai_page_helper as aph
 import captcha_solver
 import slider_solver
@@ -173,7 +174,7 @@ class Consumer12315Adapter(BaseChannelAdapter):
             try:
                 landing = self.sessions.restore_browser(ctx, self.channel_id)
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
-                page.goto(landing or self.my_cases_url, wait_until="domcontentloaded", timeout=30000)
+                resp = page.goto(landing or self.my_cases_url, wait_until="domcontentloaded", timeout=30000)
                 page.wait_for_timeout(2500)
                 if self._is_logged_in_page(page):
                     self.sessions.save_session_state(self.channel_id, ctx, page.url)
@@ -187,6 +188,15 @@ class Consumer12315Adapter(BaseChannelAdapter):
                         auth_method="persistent_profile",
                         note="全国 12315 持久化会话有效",
                     )
+                if login_feedback.page_site_down(page, resp):
+                    return {
+                        "channel": self.channel_id,
+                        "status": "SITE_DOWN",
+                        "reason": "site_down",
+                        "auth_method": "site_down",
+                        "note": "全国 12315 网站暂时打不开，稍后自动重试",
+                        "last_checked_at": int(time.time()),
+                    }
                 shot = self.sessions.artifact_path(self.channel_id, "login_required")
                 page.screenshot(path=str(shot), full_page=False)
                 meta = self.sessions.write_metadata(

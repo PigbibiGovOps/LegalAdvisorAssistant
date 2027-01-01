@@ -163,6 +163,8 @@ def _renew(channel, reauth):
         answer = reauth()
         if answer.get("status") == "AUTH_OK":
             outcome = "ok"
+        elif answer.get("reason") == "site_down" or answer.get("status") == "SITE_DOWN":
+            outcome = "site_down"
         elif answer.get("reason") in ("time", "timeout") or answer.get("status") == "TIMEOUT":
             outcome = "timeout"
         else:
@@ -193,6 +195,8 @@ def _attempt(channel, read, credentials, reauth, state, preview):
                 from court_feeds import after_relogin
                 retry = after_relogin(snap, retry)
             return dict(retry, renewal=outcome)
+        if outcome == "site_down":
+            return dict(snap, status="SITE_DOWN", reason="site_down", renewal=outcome)
         return dict(snap, renewal=outcome)
     trace.note(channel, "login", reason, attempted=False)
     return dict(snap, renewal=reason)
@@ -204,10 +208,10 @@ def _record_renewal(channel, snap, state):
     outcome = snap.get("renewal")
     if outcome == "timeout" and channel == "petition":
         state["renew_first"] = channel
-    elif outcome in ("refused", "ok") or snap.get("ok"):
+    elif outcome in ("refused", "site_down", "ok") or snap.get("ok"):
         if state.get("renew_first") == channel:
             state.pop("renew_first")
-        _record_auto_reauth_result(channel, succeeded=outcome != "refused", notify_state=state)
+        _record_auto_reauth_result(channel, succeeded=outcome not in ("refused", "site_down"), notify_state=state)
 
 
 def incomplete(channel, snap):

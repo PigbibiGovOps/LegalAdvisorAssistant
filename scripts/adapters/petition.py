@@ -17,6 +17,7 @@ from .web_portal import WebPortalAdapter
 from petition_form_fields import _infer_gd_petition_category, _normalize_gd_category_token, fill_category, fill_location, matches_choices
 from approval_files import execution_record, file_scope, prepared_files
 import channel_login
+import login_feedback
 from quick_login import Incomplete
 import private_trace as trace
 from submission_index import petition_fields, list_fields
@@ -107,7 +108,7 @@ class PetitionAdapter(BaseChannelAdapter):
     def portal_url(self) -> str:  # type: ignore[override]
         return str(self.portal_info.get("portal_url") or "https://wsxf.gjxfj.gov.cn/")
 
-    def _goto_with_retry(self, page: Any, url: str) -> None:
+    def _goto_with_retry(self, page: Any, url: str) -> Any:
         last_exc: Exception | None = None
         for attempt in range(4):
             try:
@@ -121,7 +122,7 @@ class PetitionAdapter(BaseChannelAdapter):
                     except Exception:
                         body_head = ""
                     if "ERR_EMPTY_RESPONSE" not in body_head and "didn’t send any data" not in body_head:
-                        return
+                        return response
                 last_exc = RuntimeError(f"页面返回空响应（ERR_EMPTY_RESPONSE）：{url}")
             except Exception as exc:
                 last_exc = exc
@@ -486,7 +487,7 @@ class PetitionAdapter(BaseChannelAdapter):
             try:
                 self.sessions.restore_browser(ctx, self.session_key)
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
-                self._goto_with_retry(page, self.portal_url)
+                resp = self._goto_with_retry(page, self.portal_url)
                 page.wait_for_timeout(2500)
                 if self._is_logged_in_page(page):
                     self.sessions.save_session_state(self.session_key, ctx, page.url)
@@ -496,6 +497,17 @@ class PetitionAdapter(BaseChannelAdapter):
                         auth_method="persistent_profile",
                         note=f"{self.display_name}持久化会话有效",
                     )
+                if login_feedback.page_site_down(page, resp):
+                    return {
+                        "channel": self.session_key,
+                        "status": "SITE_DOWN",
+                        "reason": "site_down",
+                        "auth_method": "site_down",
+                        "portal_key": self.portal_key,
+                        "portal_url": self.portal_url,
+                        "note": f"{self.display_name}网站暂时打不开，稍后自动重试",
+                        "last_checked_at": int(time.time()),
+                    }
                 shot = self.sessions.artifact_path(self.session_key, "login_page")
                 page.screenshot(path=str(shot), full_page=False)
                 meta = self.sessions.write_metadata(
@@ -560,13 +572,25 @@ class PetitionAdapter(BaseChannelAdapter):
             import portal_packet_observer as ppo
 
             pkt_obs = None if self.is_guangdong_unified_portal else ppo.PortalPacketObserver(ctx)
+            resp = None
             if self.is_guangdong_unified_portal:
                 query_url = self.portal_url.replace("/web/index", "/web/handlequery")
                 collection.read(page, query_url, self._goto_with_retry, limit)
             else:
-                self._goto_with_retry(page, self.portal_url)
+                resp = self._goto_with_retry(page, self.portal_url)
                 page.wait_for_timeout(2500)
             if not self._is_logged_in_page(page):
+                if login_feedback.page_site_down(page, resp):
+                    return {
+                        "ok": False,
+                        "status": "SITE_DOWN",
+                        "reason": "site_down",
+                        "channel": self.channel_id,
+                        "portal_key": self.portal_key,
+                        "portal_url": self.portal_url,
+                        "detail": f"{self.display_name}网站暂时打不开，稍后自动重试",
+                        "petitions": [],
+                    }
                 self.sessions.write_metadata(
                     self.session_key,
                     status="AUTH_REQUIRED",

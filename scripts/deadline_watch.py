@@ -1162,7 +1162,10 @@ def keep_webmail_ready(wm_adapter, state) -> None:
     key = "womail_webmail"
     ok = False
     try:
-        ok = channel_login.probe_session(wm_adapter._check_webmail_session).get("status") == "AUTH_OK"
+        probed = channel_login.probe_session(wm_adapter._check_webmail_session)
+        if probed.get("status") == "SITE_DOWN" or probed.get("reason") == "site_down":
+            return
+        ok = probed.get("status") == "AUTH_OK"
         if not ok:
             if not _should_attempt_auto_reauth(key, state):
                 return
