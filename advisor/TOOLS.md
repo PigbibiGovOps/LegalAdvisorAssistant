@@ -4,7 +4,7 @@
 
 ## 一、运行环境
 
-- **主脑与桥接**：Antigravity CLI（`~/.local/bin/agy`，默认 `gemini-4-neon-high`）+ `telegram_agy_bridge.py`（仅收指定聊天，支持口语控制和四位码确认）。
+- **主脑与桥接**：可插拔 `agent_runners.py`（默认 `agy`）+ `telegram_bot_bridge.py`（兼容 `telegram_agy_bridge.py`，四位码确认）。
 - **Python**：`~/legal-advisor/.venv/bin` 在 `PATH` 最前，直接运行 `python3 scripts/<脚本>`。
 - **浏览器**：`@playwright/mcp` 隔离时不保留登录，需登录或预填一律走 `advisor_ops.py` 的 `web-login` / `web-agent`（弹窗交 `modal_resolver.py`）；禁调 `browser_evaluate` / `browser_run_code` / `browser_handle_dialog`。
 - **知识与配置**：`./skills/legal-advisor/SKILL.md`、`./config/channels.json`、`./config/portal_preferences.json`；隐私路径见 `./AGENTS.md`。

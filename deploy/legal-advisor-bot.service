@@ -1,5 +1,5 @@
 [Unit]
-Description=Personal Legal Advisor Telegram <-> Antigravity CLI (agy) Bridge
+Description=Personal Legal Advisor Telegram <-> Pluggable Agent Runner Bridge (agy/claude/codex/gemini/openai_compat/custom)
 After=network-online.target
 StartLimitIntervalSec=0
 
@@ -8,6 +8,7 @@ Type=simple
 EnvironmentFile=%h/.config/legal-advisor/bot.env
 Environment=PATH=%h/legal-advisor/.venv/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=%h/legal-advisor
+# Tip: use scripts/telegram_bot_bridge.py --runner <type> or set ADVISOR_AGENT_RUNNER in bot.env
 ExecStart=/usr/bin/env python3 %h/legal-advisor/scripts/telegram_agy_bridge.py
 Restart=always
 RestartSec=5

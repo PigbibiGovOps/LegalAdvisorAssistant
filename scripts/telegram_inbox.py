@@ -1,7 +1,9 @@
 """A single Telegram inbox. Only the live process has the unmasked originals."""
+from collections import deque
 from contextlib import contextmanager
 import json
 import re
+import sys
 import threading
 import time
 
@@ -47,6 +49,18 @@ class Inbox:
         self.chat = chat
         self.sanitize = sanitize
         self.raw = {}
+        self._seen_order = deque()
+        self._seen_ids = set()
+        self._regressed_sig = None
+        self._regressed_hits = 0
+
+    def _record_seen(self, uid):
+        if uid in self._seen_ids:
+            return
+        self._seen_ids.add(uid)
+        self._seen_order.append(uid)
+        while len(self._seen_order) > 512:
+            self._seen_ids.discard(self._seen_order.popleft())
 
     def pending(self):
         with LOCK:
@@ -59,10 +73,7 @@ class Inbox:
             atomic_write_json(self.path, {**self.state, **changes})
         self.state.update(changes)
 
-    def receive(self, updates):
-        """Checkpoint the whole poll, including the tail behind any control, before acknowledging it."""
-        offset = int(self.state.get("offset", 0))
-        fresh = unique(u for u in updates if u["update_id"] >= offset)
+    def _accept_fresh(self, fresh):
         if not fresh:
             return []
         accepted = [u for u in fresh if owner(u, self.chat)]
@@ -71,10 +82,57 @@ class Inbox:
             items = unique([*self.state.get("pending_updates", []), *saved])
             self._commit(items, offset=max(u["update_id"] for u in fresh) + 1)
             self.raw.update((u["update_id"], u) for u in accepted)
+            for u in fresh:
+                self._record_seen(u["update_id"])
+            self._regressed_sig = None
+            self._regressed_hits = 0
         return accepted
 
+    def receive(self, updates):
+        """Checkpoint the whole poll, including the tail behind any control, before acknowledging it."""
+        offset = int(self.state.get("offset", 0))
+        fresh = unique(u for u in updates if u["update_id"] >= offset)
+        return self._accept_fresh(fresh)
+
     def poll(self, fetch, timeout=0):
-        return self.receive(fetch(int(self.state.get("offset", 0)), timeout) or [])
+        offset = int(self.state.get("offset", 0))
+        updates = fetch(offset, timeout) or []
+        if not updates:
+            with LOCK:
+                self._regressed_sig = None
+                self._regressed_hits = 0
+            return []
+        if any(u["update_id"] >= offset for u in updates):
+            return self.receive(updates)
+        # Telegram can regress update_id below a persisted offset; if two
+        # consecutive polls return unseen updates all below offset, resync
+        # offset to the returned batch so we acknowledge and process them.
+        with LOCK:
+            pending_ids = {u["update_id"] for u in self.state.get("pending_updates", [])}
+            unseen = unique(
+                u for u in updates
+                if u["update_id"] not in self._seen_ids and u["update_id"] not in pending_ids
+            )
+            if not unseen:
+                self._regressed_sig = None
+                self._regressed_hits = 0
+                return []
+            min_id = min(u["update_id"] for u in unseen)
+            sig = (offset, min_id)
+            if self._regressed_sig == sig:
+                self._regressed_hits += 1
+            else:
+                self._regressed_sig = sig
+                self._regressed_hits = 1
+            if self._regressed_hits < 2:
+                return []
+            print(
+                f"[telegram_inbox] resyncing regressed offset {offset} -> {min_id} "
+                f"({len(unseen)} unseen update(s))",
+                file=sys.stderr,
+                flush=True,
+            )
+        return self._accept_fresh(unseen)
 
     def remove(self, updates, **changes):
         ids = {u["update_id"] for u in updates}

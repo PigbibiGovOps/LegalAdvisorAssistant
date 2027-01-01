@@ -497,6 +497,7 @@ def main() -> int:
     ap.add_argument("--dropbox-marker", default="", help="Optional path to Dropbox sync timestamp marker file")
     ap.add_argument("--dropbox-max-age-min", type=int, default=90)
     ap.add_argument("--check-agy-auth", action="store_true", help="Also verify official agy CLI login readiness")
+    ap.add_argument("--check-runner-health", action="store_true", help="Also verify configured pluggable agent runner health")
     ap.add_argument("--check-host", action="store_true")
     ap.add_argument("--agy-bin", default=os.getenv("AGY_BIN") or str(Path.home() / ".local/bin/agy"))
     ap.add_argument("--session-dir", default="", help="Optional directory containing *.session.json channel states")
@@ -549,6 +550,11 @@ def main() -> int:
         deadman_fn=deadman_fn,
         oneshot_units=oneshot_units, check_host=args.check_host, agy_bin=agy_probe, bridge_state=bsf,
     )
+    if args.check_runner_health:
+        rh = host_health.runner_health()
+        report["runner_health"] = rh
+        if not rh.get("ok"):
+            rc = 1
     print(json.dumps(report, ensure_ascii=False))
     return rc
 

@@ -40,7 +40,12 @@ class PreSubmissionError(AdapterError):
 
 def load_channels_config() -> dict[str, Any]:
     if CONFIG_PATH.is_file():
-        return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        try:
+            import personal_profile  # noqa: PLC0415
+
+            return personal_profile.load_merged_config("channels", CONFIG_PATH)
+        except Exception:
+            return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     return {}
 
 

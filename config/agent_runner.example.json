@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "description": "Pluggable agent and LLM runner configuration for LegalAdvisorAssistant. Copy to your personal overlay directory as agent_runner.local.json or embed under profile.json -> agent_runner.",
+  "type": "agy",
+  "model": "",
+  "mode": "",
+  "extra_args": [],
+  "planner_runner": {
+    "type": "auto",
+    "model": ""
+  },
+  "runners": {
+    "agy": {
+      "binary": "agy",
+      "model": "",
+      "mode": "",
+      "notes": "Antigravity CLI with native session persistence and optional bwrap sandbox."
+    },
+    "claude": {
+      "binary": "claude",
+      "model": "claude-sonnet-4-5",
+      "mode": "default",
+      "notes": "Claude Code CLI (`claude -p ... --output-format json --resume <session_id>`)."
+    },
+    "codex": {
+      "binary": "codex",
+      "model": "o4-mini",
+      "mode": "workspace-write",
+      "notes": "OpenAI Codex CLI (`codex exec --json` / `codex exec resume`)."
+    },
+    "gemini": {
+      "binary": "gemini",
+      "model": "gemini-2.5-pro",
+      "notes": "Gemini CLI (`gemini -p ... --output-format json --resume <session_id>`)."
+    },
+    "openai_compat": {
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "model": "gpt-4.1-mini",
+      "allow_insecure_localhost": false,
+      "max_history_turns": 16,
+      "notes": "Zero-CLI HTTP runner for OpenAI, DeepSeek, Qwen, OpenRouter, vLLM, or local Ollama (set allow_insecure_localhost=true only for http://127.0.0.1 or http://localhost)."
+    },
+    "custom": {
+      "argv_template": ["my-agent-cli", "--prompt", "{prompt}", "--workspace", "{workspace}"],
+      "model_args": ["--model", "{model}"],
+      "resume_args": ["--session", "{session_id}"],
+      "output_mode": "auto",
+      "json_text_keys": ["response", "result", "text", "message", "output"],
+      "json_session_keys": ["conversation_id", "session_id", "thread_id"],
+      "notes": "Safe argv list template (never executed via shell=True)."
+    }
+  }
+}

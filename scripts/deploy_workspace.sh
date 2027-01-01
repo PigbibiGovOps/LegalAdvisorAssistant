@@ -17,6 +17,9 @@ scripts=(
   deploy_host.sh \
   rollout_limit.py \
   agent_launcher.py \
+  personal_profile.py \
+  agent_runners.py \
+  telegram_bot_bridge.py \
   sandbox_browser.py \
   sandbox_gemini.py \
   sandbox_health.py \

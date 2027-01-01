@@ -2789,6 +2789,32 @@ def run_tests() -> None:
             and any("取消" in m for m in sent55),
             f"attempts={ans_attempts55!r} status={after55.get('status')!r} sent={sent55!r}",
         )
+
+        # BR-56: Inbox.poll self-heals when Telegram update_id regresses below persisted offset, while ignoring already-seen replays
+        st56 = {"offset": 341622507, "pending_updates": []}
+        q56_path = ws / "inbox_56.json"
+        q56 = br.intake.Inbox(st56, q56_path, "1001", lambda x: x)
+        regressed_upd = {"update_id": 341622494, "message": {"chat": {"id": 1001}, "text": "帮我检索法律规定"}}
+        # Direct receive() still filters update_id < offset
+        direct_ignored56 = q56.receive([regressed_upd])
+        # Poll 1 sees regressed unseen update -> confirms once, does not resync on a single transient replay
+        p56_1 = q56.poll(lambda off, t: [regressed_upd])
+        # Poll 2 sees same regressed unseen update again -> resyncs offset to 341622495 and accepts update
+        p56_2 = q56.poll(lambda off, t: [regressed_upd])
+        offset_after_resync = st56["offset"]
+        q56.remove([regressed_upd])
+        # Subsequent replay of already-seen 341622494 must NOT be reprocessed even across 3 polls
+        p56_dup = [q56.poll(lambda off, t: [regressed_upd]) for _ in range(3)]
+        check(
+            "BR-56 Telegram update_id 回退低于持久化 offset 时连续两轮自动自愈重同步，且已处理更新绝不重复入队",
+            direct_ignored56 == []
+            and p56_1 == []
+            and len(p56_2) == 1
+            and p56_2[0]["update_id"] == 341622494
+            and offset_after_resync == 341622495
+            and all(res == [] for res in p56_dup),
+            f"direct={direct_ignored56} p1={p56_1} p2={p56_2} off={offset_after_resync} dup={p56_dup}",
+        )
         import chat_login_checks
         chat_login_checks.run(ws, check)
         check_owner_replies(ws, shared_pdf, check)

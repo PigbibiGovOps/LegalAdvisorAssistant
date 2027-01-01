@@ -118,6 +118,12 @@ jobs:
       - name: Run approval store, silent SMS relay, 1A takeover & channel adapter tests
         run: python tests/test_workflow_ops.py
 
+      - name: Run personal adaptation overlay & safety invariant tests
+        run: python tests/test_personal_profile.py
+
+      - name: Run pluggable agent runner abstraction tests
+        run: python tests/test_agent_runners.py
+
       - name: Static AST undefined-name check across scripts
         run: python tests/test_static_ast.py
 

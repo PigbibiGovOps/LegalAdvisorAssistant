@@ -41,7 +41,13 @@ def profile(url, name=""):
 
 @lru_cache(maxsize=1)
 def _regional_profiles():
-    portals = json.loads(CONFIG.with_name("channels.json").read_text())["petition_portals"]
+    try:
+        import personal_profile  # noqa: PLC0415
+
+        cfg = personal_profile.load_merged_config("channels", CONFIG.with_name("channels.json"))
+    except Exception:
+        cfg = json.loads(CONFIG.with_name("channels.json").read_text(encoding="utf-8"))
+    portals = cfg.get("petition_portals") or {}
     return {origin(rule["portal_url"]): rule["session_group"] for rule in portals.values() if origin(rule["portal_url"])}
 
 
@@ -63,7 +69,17 @@ def manual_profile():
 
 @lru_cache(maxsize=1)
 def _config():
-    return json.loads(CONFIG.read_text(encoding="utf-8"))
+    try:
+        import personal_profile  # noqa: PLC0415
+
+        return personal_profile.load_merged_config("portal_logins", CONFIG)
+    except Exception:
+        return json.loads(CONFIG.read_text(encoding="utf-8"))
+
+
+def clear_cache():
+    _config.cache_clear()
+    _regional_profiles.cache_clear()
 
 
 def _rules(channel, url=""):
