@@ -283,6 +283,9 @@ def complete(claim, now, rc, stdout, approvals, send, show_cards=None):
         with transaction() as state:
             state["history"][-1]["outcome"] = "undelivered"
         return
+    with transaction() as state:
+        if state["history"]:
+            state["history"][-1]["sent_message"] = message
     fresh = [r["approval_id"] for r in cards if r["approval_id"] not in claim["existing_cards"]]
     if fresh and show_cards and proposal["outcome"] == "done":
         show_cards(fresh)
@@ -307,7 +310,14 @@ def feedback(msg):
     quote = (msg.get("reply_to_message") or {}).get("text")
     decline = re.fullmatch(r"不用(?:了)?[。！!\s]*", text)
     with transaction() as state:
-        row = next((r for r in reversed(state["history"]) if not quote or r["message"] == quote), None)
+        row = next(
+            (
+                r
+                for r in reversed(state["history"])
+                if not quote or quote in (r.get("sent_message"), r.get("message"))
+            ),
+            None,
+        )
         if not eligible(row, quote):
             return []
         if decline:
@@ -315,5 +325,5 @@ def feedback(msg):
             return None
         if row["outcome"] != "declined" and (quote or direct_answer(row, text)):
             row["outcome"] = "answered"
-            return ["【此前主动看案时发过的话，仅作参考，不代表授权】" + row["message"]]
+            return ["【此前主动看案时发过的话，仅作参考，不代表授权】" + (row.get("sent_message") or row["message"])]
     return []

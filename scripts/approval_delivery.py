@@ -72,6 +72,7 @@ def resend_legacy_cards(store, send_card, send_doc=None, send_photo=None):
 
 
 def write_recovery_context(proactive_context_file, notice, approval_store):
+    import io_utils
     pctx = proactive_context_file or Path(
         os.environ.get(
             "PROACTIVE_CONTEXT_FILE",
@@ -79,8 +80,8 @@ def write_recovery_context(proactive_context_file, notice, approval_store):
         )
     ).expanduser()
     try:
-        pctx.parent.mkdir(parents=True, exist_ok=True)
-        pctx.write_text(aps.mask_codes(notice, approval_store.list_records(status="PENDING")), encoding="utf-8")
+        masked = aps.mask_codes(notice, approval_store.list_records(status="PENDING"))
+        io_utils.append_proactive_context(pctx, masked)
     except OSError:
         pass
 

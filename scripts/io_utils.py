@@ -108,6 +108,36 @@ def atomic_write_json(path: Path, data: Any, *, mode: int = 0o600, dir_mode: int
     )
 
 
+def append_proactive_context(
+    path: Path,
+    entry: str,
+    *,
+    max_chars: int = 3000,
+    max_age_seconds: float = 64800.0,
+    dedupe_key: str = "",
+) -> None:
+    """Merge a proactive handoff note into `path` under file_lock + atomic_write_text."""
+    text = str(entry or "").strip()
+    if not text:
+        return
+    needle = str(dedupe_key or text).strip()
+    with file_lock(path):
+        prev = ""
+        if path.is_file():
+            try:
+                if (time.time() - path.stat().st_mtime) <= max_age_seconds:
+                    prev = path.read_text(encoding="utf-8", errors="ignore").strip()
+            except OSError:
+                prev = ""
+        if prev and needle and needle in prev:
+            merged = prev[-max_chars:]
+        elif prev:
+            merged = (prev + "\n\n---\n\n" + text)[-max_chars:]
+        else:
+            merged = text[-max_chars:]
+        atomic_write_text(path, merged, mode=0o600)
+
+
 def load_dotenv_file(path: Path | str) -> dict[str, str]:
     """Safely parse a systemd-style KEY=VALUE env file without shell evaluation.
 

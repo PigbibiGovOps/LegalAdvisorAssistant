@@ -242,11 +242,13 @@ def _auto_reconcile_interrupted_womail(store, rec, *, sent_checker=None, now=Non
             receipt_no=msg_id,
             notify=False,
         )
+        msg = f"《{want_subj}》发件连接中断后，我已自动核对沃邮箱“已发送”确认送达。"
         with file_lock(store._record_path(aid)):
             cur = store.get(aid)
-            cur.pop("interrupted_notice", None)
+            cur["interrupted_notice"] = True
+            cur["interrupted_notice_message"] = msg
             store._write(cur)
-        return ("submitted", f"《{want_subj}》发件连接中断后，我已自动核对沃邮箱“已发送”确认送达。")
+        return ("submitted", msg)
 
     ref_now = time.time() if now is None else float(now)
     committed_ts = float(rec.get("committed_at") or 0)
@@ -261,14 +263,11 @@ def _auto_reconcile_interrupted_womail(store, rec, *, sent_checker=None, now=Non
         cur["receipt"] = rcpt
         if is_bg:
             cur.pop("interrupted_notice", None)
+            cur.pop("interrupted_notice_message", None)
         store._write(cur)
     if is_bg:
         return ("unknown_retained_silent", "")
     msg = f"提交《{want_subj}》时连接中断了，我已自动核对沃邮箱“已发送”暂未看到这封邮件，为防重复已暂停重发；如需重发跟我说一声。"
-    with file_lock(store._record_path(aid)):
-        cur = store.get(aid)
-        cur.pop("interrupted_notice", None)
-        store._write(cur)
     return ("unknown_retained_notified", msg)
 
 
@@ -299,17 +298,41 @@ def recover_claims(store, send, *, sent_checker=None, now=None):
         aid = rec["approval_id"]
         if rec["status"] == "COMMITTING":
             rec = recover_claim(store, aid)
-        if not rec.get("interrupted_notice") or rec["status"] != "SUBMISSION_UNKNOWN":
+        if not rec.get("interrupted_notice"):
             continue
         is_bg = _is_background_autonomy(rec)
+        if rec["status"] == "SUBMITTED" and rec.get("interrupted_notice_message"):
+            if quiet_now and is_bg:
+                continue
+            try:
+                if send(rec["interrupted_notice_message"]) is False:
+                    continue
+            except Exception:
+                continue
+            with file_lock(store._record_path(aid)):
+                current = store.get(aid)
+                current.pop("interrupted_notice", None)
+                current.pop("interrupted_notice_message", None)
+                store._write(current)
+            continue
+        if rec["status"] != "SUBMISSION_UNKNOWN":
+            continue
         auto_res = _auto_reconcile_interrupted_womail(store, rec, sent_checker=sent_checker, now=now)
         if auto_res is not None:
             outcome, msg_text = auto_res
-            if msg_text and not (quiet_now and is_bg):
+            if outcome in {"submitted", "unknown_retained_notified"} and msg_text:
+                if quiet_now and is_bg:
+                    continue
                 try:
-                    send(msg_text)
+                    if send(msg_text) is False:
+                        continue
                 except Exception:
-                    pass
+                    continue
+                with file_lock(store._record_path(aid)):
+                    current = store.get(aid)
+                    current.pop("interrupted_notice", None)
+                    current.pop("interrupted_notice_message", None)
+                    store._write(current)
             continue
         if quiet_now and is_bg:
             continue
@@ -321,6 +344,7 @@ def recover_claims(store, send, *, sent_checker=None, now=None):
         with file_lock(store._record_path(aid)):
             current = store.get(aid)
             current.pop("interrupted_notice", None)
+            current.pop("interrupted_notice_message", None)
             store._write(current)
 
 

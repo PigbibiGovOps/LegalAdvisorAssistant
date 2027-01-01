@@ -184,6 +184,11 @@ def _send_text_chunk(token, payload, chunk, use_html, retries):
         result = tg_call(token, "sendMessage", payload, timeout=30, retries=retries)
         if result.get("ok"):
             return
+    except urllib.error.HTTPError as exc:
+        if not use_html or exc.code != 400:
+            raise
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise
     except Exception:
         if not use_html:
             raise

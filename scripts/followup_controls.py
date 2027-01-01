@@ -151,11 +151,13 @@ def callback(data, answer, cb_id, send, chat, bind=None):
     parts = data.split(":")
     if len(parts) == 3 and parts[1] in ("now", "cancel"):
         reply = command(parts[1:], bind)
+        if answer and cb_id:
+            best_effort(answer, cb_id, str(reply or "已处理")[:180])
         send(chat, reply)
     else:
         reply = "无法识别的跟进按钮。"
-    if answer and cb_id:
-        best_effort(answer, cb_id, reply)
+        if answer and cb_id:
+            best_effort(answer, cb_id, reply)
 
 
 def buttons(r):

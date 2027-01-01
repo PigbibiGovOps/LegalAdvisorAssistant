@@ -100,19 +100,21 @@ def callback(cb, chat, send, answer, clear, launch=None, store=None):
     sender = (cb.get("from") or {}).get("id", cb.get("sender"))
     action = cb["data"].removeprefix("control:")
     if str(sender) == chat and re.fullmatch("draft:[a-f0-9]{32}", action):
+        if answer and cb.get("id"):
+            best_effort(answer, cb["id"], "请核对草稿")
         from matter_conversation import answer as draft
         send(chat, draft("draft", store, key=action[6:]))
         clear_buttons(clear, chat, cb["message"].get("message_id"))
-        if answer and cb.get("id"):
-            best_effort(answer, cb["id"], "请核对草稿")
         return
     if action not in _BUTTONS or (sender is not None and str(sender) != chat):
+        if answer and cb.get("id"):
+            best_effort(answer, cb["id"], "这个按钮已失效。")
         return
+    if answer and cb.get("id"):
+        best_effort(answer, cb["id"], "已处理")
     arg = "on" if action.startswith("resume_") else "off"
     send(chat, auto(arg)[0] if action.endswith("_auto") else tasks.command([arg]))
     clear_buttons(clear, chat, cb["message"].get("message_id"))
-    if answer and cb.get("id"):
-        best_effort(answer, cb["id"], "已处理")
 
 
 def dispatch(command, *, send, plain, card, cases, pending, bind=None, store=None):

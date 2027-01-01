@@ -269,6 +269,7 @@ _TRIAGE_SOURCES = {
     "petition": "网上信访",
     "womail": "邮箱",
     "12315": "消费投诉平台",
+    "gd_ysqgk": "政府信息公开平台",
     "sms": "短信",
     "court": "法院平台",
     "court_online": "法院平台",

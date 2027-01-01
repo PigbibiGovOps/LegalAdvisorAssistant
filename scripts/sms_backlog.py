@@ -40,10 +40,10 @@ def _fingerprint(row):
     return hashlib.sha256(data).hexdigest()
 
 
-def _older(rows, since, env, opener):
-    page = fetch(since_ms=since, env=env, opener=opener, offset=len(rows) - 1)
-    if page and page[0] == rows[-1] and page != rows[-PAGE_SIZE:]:
-        return page[1:], len(page) < PAGE_SIZE
+def _older(rows, since, env, opener, *, page_size=PAGE_SIZE):
+    page = fetch(since_ms=since, env=env, opener=opener, limit=page_size, offset=len(rows) - 1)
+    if page and page[0] == rows[-1] and page != rows[-page_size:]:
+        return page[1:], len(page) < page_size
     # Some relays only implement since and limit. A capped response cannot certify coverage.
     limit = 2 * len(rows)
     larger = fetch(since_ms=since, env=env, opener=opener, limit=limit)
@@ -52,10 +52,11 @@ def _older(rows, since, env, opener):
     return larger[len(rows):], len(larger) < limit
 
 
-def _window(rows, since, env, opener):
+def _window(rows, since, env, opener, *, page_size=PAGE_SIZE):
     """Require a one-row overlap for newest-first pagination. Never jump an unproven gap."""
     rows = list(rows)
-    if len(rows) < PAGE_SIZE:
+    effective_page = max(1, int(page_size or PAGE_SIZE))
+    if len(rows) < effective_page:
         return rows, True
     stamps = [_stamp(r) for r in rows]
     if stamps == sorted(stamps) and stamps[0] < stamps[-1]:
@@ -63,7 +64,7 @@ def _window(rows, since, env, opener):
         return [r for r in rows if _stamp(r) < stamps[-1]], True
     for _ in range(32):
         try:
-            older, end = _older(rows, since, env, opener)
+            older, end = _older(rows, since, env, opener, page_size=effective_page)
             rows.extend(older)
             if end:
                 return rows, True
@@ -122,9 +123,9 @@ def _missing_note(retries, fresh, covered, gap):
     return "之前有短信没能判断是否需要处理，现在找不到原文了，请在手机上核对一下。" if expired else ""
 
 
-def batch(rows, cursor, env, opener, classify):
+def batch(rows, cursor, env, opener, classify, *, page_size=PAGE_SIZE):
     since = cursor["last_ts_ms"]
-    window, covered = _window(rows, since, env, opener)
+    window, covered = _window(rows, since, env, opener, page_size=page_size)
     seen = dict(cursor.get("processed", {}))
     fresh = list(_fresh(window, since, seen))
     selected, alerts = [], []

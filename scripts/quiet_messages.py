@@ -393,7 +393,7 @@ def sms_fallback(row):
 def news(row, kind):
     if progress.routine(row) and not progress.court_sms(row):
         return False
-    if kind in ("sms", "petition", "consumer"):
+    if kind in ("sms", "petition", "consumer", "ysqgk"):
         return progress.important(row)
     if kind == "court" and row.get("tag") in ("立案进度变更", "案件状态变更"):
         return progress.important(row) or bool(re.search("立案审核通过|已经立案", row.get("plain") or ""))
@@ -415,7 +415,8 @@ def update(row, kind, text):
     name = topic(row)
     what = {"mail": "对方发来了回复", "bounce": "邮件被退回了，请告诉我正确的收件地址",
             "court": "法院有新通知，可能要签收，打开看一下", "sms": "收到一条新短信通知，我已记录跟进",
-            "petition": "对方有了答复", "consumer": "对方有了回复", "triage": "能告诉我这是哪件事吗"}[kind]
+            "petition": "对方有了答复", "consumer": "对方有了回复", "ysqgk": "政府信息公开有了进展",
+            "triage": "能告诉我这是哪件事吗"}[kind]
     if found := re.search(r"补正|补交|补充材料|上诉|开庭|举证|出庭|缴费|签收", text):
         what = "里面提到" + found[0] + "，要看一下原文"
     due = row.get("due_date") or (row.get("deadline") or {}).get("due")
@@ -544,7 +545,7 @@ def event_text(kind, row):
     if kind == "petition":
         from petition_closures import owner_summary
         return owner_summary(row)
-    if kind == "consumer":
+    if kind in ("consumer", "ysqgk"):
         from watch_notices import clean_notice
         return clean_notice(row["summary"]) + "。"
     return row["summary"]

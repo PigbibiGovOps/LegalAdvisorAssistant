@@ -506,7 +506,7 @@ def filter_legal_sms_messages(messages: list[dict[str, Any]], *, since_ms: int) 
         sender_tag = str(details.get("sms_sender") or "").strip()
         tag = (sender_tag if sender_tag and sender_tag != "短信转发"
                else min(matched, key=lambda kw: compact.find(kw) if kw in compact else len(compact)))
-        alert = {"tag": tag, "preview": compact[:120], **details}
+        alert = {"tag": tag, "preview": compact[:120], "text": compact[:500], **details}
         if ts:
             alert["received_at"] = dt.datetime.fromtimestamp(ts / 1000, TZ).date().isoformat()
         alerts.append(alert)
@@ -1499,6 +1499,7 @@ def build_notification(
     court_alerts: list[dict[str, str]] | None = None,
     petition_alerts: list[dict[str, str]] | None = None,
     consumer12315_alerts: list[dict[str, str]] | None = None,
+    ysqgk_alerts: list[dict[str, str]] | None = None,
     lead_alerts: list[dict[str, str]] | None = None,
     channel_notices: list[str] | None = None,
     session_notices: list[str] | None = None,
@@ -1513,7 +1514,7 @@ def build_notification(
     lines = quiet.duty_lines(row for row in deadlines if progress.show_deadline(row, horizon))
     events = []
     for kind, rows in (("court", court_alerts), ("sms", sms_alerts), ("bounce", bounces), ("mail", replies),
-                       ("petition", petition_alerts), ("consumer", consumer12315_alerts)):
+                       ("petition", petition_alerts), ("consumer", consumer12315_alerts), ("ysqgk", ysqgk_alerts)):
         events.extend(quiet.collect(kind, rows, state))
     return quiet.assemble(lines, events, triage_entries, state if state is not None else {})
 
@@ -1824,6 +1825,7 @@ def main() -> int:
             if notice:
                 session_notices.append(notice)
 
+        ysqgk_alerts: list[dict[str, Any]] = []
         if args.check_ysqgk:
             ysqgk_alerts, _, y_notice = fetch_ysqgk_alerts(
                 pending_cursors=pending_cursors,
@@ -1833,14 +1835,12 @@ def main() -> int:
             )
             if y_notice:
                 session_notices.append(y_notice)
-            if ysqgk_alerts:
-                consumer12315_alerts.extend(ysqgk_alerts)
 
         lead_alerts: list[dict[str, str]] = []
         if args.check_leads:
             lead_alerts = _leads(notify_state, args.dry_run)
 
-        # Event-driven auto-progression: ingest WoMail/petition/12315/SMS signals into CaseStateStore
+        # Event-driven auto-progression: ingest WoMail/petition/12315/ysqgk/SMS signals into CaseStateStore
         event_bus_summary = None
         if case_store is not None:
             try:
@@ -1850,6 +1850,7 @@ def main() -> int:
                     bounces=bounces,
                     petition_alerts=petition_alerts,
                     consumer12315_alerts=consumer12315_alerts,
+                    ysqgk_alerts=ysqgk_alerts,
                     sms_alerts=sms_alerts,
                     today=today,
                     notify_state=notify_state,
@@ -1880,7 +1881,7 @@ def main() -> int:
         if not args.dry_run:
             try:
                 questions = owner_outcomes.scan(case_store, ledger, notify_state, today, pending_cursors, replies,
-                                                petition_alerts + consumer12315_alerts)
+                                                petition_alerts + consumer12315_alerts + ysqgk_alerts)
             except Exception:
                 print("[deadline_watch] check schedule deferred", file=sys.stderr)
         if case_store is not None:
@@ -1928,6 +1929,7 @@ def main() -> int:
             court_alerts=court_alerts,
             petition_alerts=progress.display_alerts(petition_for_msg, notify_state, "petition"),
             consumer12315_alerts=progress.display_alerts(consumer12315_alerts, notify_state, "12315"),
+            ysqgk_alerts=progress.display_alerts(ysqgk_alerts, notify_state, "gd_ysqgk"),
             lead_alerts=lead_alerts,
             session_notices=session_notices,
             channel_notices=channel_notices,
@@ -1939,7 +1941,7 @@ def main() -> int:
         triage_due = notify_state.get("_triage_sent", [])
         if triage_due and not petition_queue_login_kb:
             petition_queue_login_kb = build_triage_inline_keyboard(triage_due, case_store)
-        unsure = quiet.leave_to_model(notify_state, court=court_alerts, sms=sms_alerts, petition=petition_alerts, consumer=consumer12315_alerts)
+        unsure = quiet.leave_to_model(notify_state, court=court_alerts, sms=sms_alerts, petition=petition_alerts, consumer=consumer12315_alerts, ysqgk=ysqgk_alerts)
         msg = raw_msg
         if notice_voice.allowed(args):
             msg, _ = polish_notification_with_agy(raw_msg, deadlines=deadlines_for_msg,
@@ -1976,13 +1978,14 @@ def main() -> int:
                         "\n委托人口头指定案件或要求忽略时，先用 deadline_watch.py --triage-list 核对编号，"
                         "再用 --triage-assign <编号前缀> --case-id <案件ID> 归卷，或用 --triage-drop <编号前缀> 忽略。"
                     )
-                merged_ctx = ctx_entry[-3000:]
-                with file_lock(pctx_path):
-                    if pctx_path.is_file() and (time.time() - pctx_path.stat().st_mtime) <= 64800:
-                        prev_ctx = pctx_path.read_text(encoding="utf-8", errors="ignore").strip()
-                        if prev_ctx and msg not in prev_ctx:
-                            merged_ctx = (prev_ctx + "\n\n---\n\n" + ctx_entry)[-3000:]
-                    atomic_write_text(pctx_path, merged_ctx, mode=0o600)
+                from io_utils import append_proactive_context
+                append_proactive_context(
+                    pctx_path,
+                    ctx_entry,
+                    max_chars=3000,
+                    max_age_seconds=64800.0,
+                    dedupe_key=ctx_entry,
+                )
             except OSError:
                 pass
         print(

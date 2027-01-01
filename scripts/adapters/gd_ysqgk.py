@@ -300,18 +300,32 @@ class GdYsqgkAdapter(BaseChannelAdapter):
             str(x.get("apply_no") or ""): str(x.get("status") or "")
             for x in ((prev_snapshot or {}).get("applications") or [])
         }
-        alerts: list[dict[str, str]] = []
+        prev_stage_map = {
+            str(x.get("apply_no") or ""): str(x.get("deadline_alert_stage") or "")
+            for x in ((prev_snapshot or {}).get("applications") or [])
+            if x.get("apply_no")
+        }
+        alerts: list[dict[str, Any]] = []
         for item in snapshot.get("applications") or []:
             ano = str(item.get("apply_no") or "").strip()
             organ = str(item.get("organ") or "受理机关").strip()
             title = str(item.get("title") or "政府信息公开申请").strip()[:60]
             st = str(item.get("status") or "").strip()
             sub_at = str(item.get("submitted_at") or "").strip()
-            replied = any(k in st for k in ("已答复", "已办结", "完成")) or bool(item.get("replied_at"))
+            rep_at = str(item.get("replied_at") or "").strip()
+            replied = any(k in st for k in ("已答复", "已办结", "完成")) or bool(rep_at)
+            base_meta = {
+                "apply_no": ano,
+                "case_ref": ano,
+                "organ": organ,
+                "title": title,
+                "subject": f"{organ}：{title}",
+                "date": (rep_at or sub_at)[:10],
+            }
 
             if prev_snapshot is not None and ano and prev_map.get(ano) != st:
                 tag = "信息公开收到答复" if replied else "信息公开进度变更"
-                alerts.append({"tag": tag, "summary": f"{organ} · {ano}（{title} → {st or '更新'}）"})
+                alerts.append({**base_meta, "tag": tag, "summary": f"{organ} · {ano}（{title} → {st or '更新'}）"})
                 if replied:
                     continue
 
@@ -321,10 +335,19 @@ class GdYsqgkAdapter(BaseChannelAdapter):
                     due_day = dt.date.fromisoformat(ld.stored_dates(dl)["date"])
                     left = (due_day - ref_day).days
                     if left <= 3:
+                        stage = "overdue" if left < 0 else "due_soon"
+                        if ano:
+                            item["deadline_alert_stage"] = stage
+                        prev_stage = prev_stage_map.get(ano, "") if ano else ""
+                        if prev_stage == stage or (prev_stage == "overdue" and stage == "due_soon"):
+                            continue
                         tag = "信息公开超20工作日未答复" if left < 0 else "信息公开20工作日答复临期"
                         alerts.append(
                             {
+                                **base_meta,
                                 "tag": tag,
+                                "due_date": due_day.isoformat(),
+                                "deadline_hint": f"20工作日法定答复期至 {due_day.isoformat()}",
                                 "summary": f"{organ} · {ano or title}（申请日 {sub_at[:10]}，20工作日法定答复期至 {due_day.isoformat()}）",
                             }
                         )

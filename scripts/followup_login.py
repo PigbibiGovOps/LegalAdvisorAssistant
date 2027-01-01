@@ -62,13 +62,19 @@ def lookup(data, ref):
     return None, None
 
 
-def click(ref, launch, answer):
+def click(ref, launch, answer, clear=None):
     _, button = lookup(store.read(), ref)
     if not button:
         answer("这件事有了变化，这个按钮已经不能用了。")
+        if clear:
+            clear()
         return
     if launch(button["spec"], ref) is not False:
         answer("我来打开登录页面。")
+    else:
+        answer("暂时没能打开登录页面，请稍后再试。")
+        if clear:
+            clear()
 
 
 def resume(ref, channel, url):

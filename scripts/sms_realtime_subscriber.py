@@ -213,23 +213,23 @@ def format_realtime_mail_briefing(bounces: list[dict[str, Any]], replies: list[d
 
     blocks: list[str] = []
     for b in bounces[:3]:
-        subj = str(b.get("subject") or "投递退信").strip()
-        summ = str(b.get("summary") or "目标邮箱退信，请核实有效地址后重发。").strip()
-        blocks.append(f"**收到邮箱退信提醒**\n• 原主题：{subj[:70]}\n• 详情：{summ}")
+        subj = str(b.get("subject") or "投递退信").replace("**", "").strip()
+        summ = str(b.get("summary") or "目标邮箱退信，请核实有效地址后重发。").replace("**", "").strip()
+        blocks.append(f"收到邮箱退信提醒\n• 原主题：{subj[:70]}\n• 详情：{summ}")
 
     for r in replies[:4]:
-        subj = str(r.get("subject") or "来信回复").strip()
-        summ = str(r.get("summary") or "").strip()
+        subj = str(r.get("subject") or "来信回复").replace("**", "").strip()
+        summ = str(r.get("summary") or "").replace("**", "").strip()
         if not r.get("requires_action") and (
             _TRIVIAL_AUTO_REPLY_RE.match(subj)
             or "验证码" in f"{subj} {summ}"
             or wp.is_procedural_non_substantive_notice(f"{subj} {summ}")
         ):
             continue
-        raw_from = str(r.get("from") or "").strip()
+        raw_from = str(r.get("from") or "").replace("**", "").strip()
         sender_label = raw_from.split("<")[0].strip(" \"'") or raw_from[:40] or "对方单位"
-        dl_hint = str(r.get("deadline_hint") or "").strip()
-        lines = [f"**收到政务回信 · {sender_label[:32]}**", f"• 事项：{subj[:72]}"]
+        dl_hint = str(r.get("deadline_hint") or "").replace("**", "").strip()
+        lines = [f"收到政务回信 · {sender_label[:32]}", f"• 事项：{subj[:72]}"]
         if summ:
             lines.append(f"• 要点：{summ}")
         if dl_hint and dl_hint not in summ:
@@ -244,6 +244,8 @@ def _default_womail_intake_runner(
     env: Mapping[str, str],
     send_fn: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
+    import case_event_bus as ceb
+    import case_state as cs
     import channel_adapters as ca
     import deadline_watch as dw
     import matter_autonomy as ma
@@ -254,62 +256,84 @@ def _default_womail_intake_runner(
     with file_lock(ns_path.with_suffix(".watch"), timeout_seconds=30.0):
         state = dw.load_notify_state(ns_path)
         new_bounces, new_replies, _ = dw.fetch_womail_alerts(state, dry_run=False, adapter=adapter)
-        dw.save_notify_state(ns_path, state)
 
-    if new_replies:
-        try:
-            ma.observe([], new_replies, now_dt.date())
-        except Exception:
-            pass
+        if new_replies:
+            try:
+                ma.observe([], new_replies, now_dt.date())
+            except Exception:
+                pass
 
-    auto_summary: dict[str, Any] = {}
-    if new_bounces or new_replies:
-        try:
-            import autonomous_reply_handler as arh
+        auto_summary: dict[str, Any] = {}
+        if new_bounces or new_replies:
+            try:
+                import autonomous_reply_handler as arh
 
-            auto_summary = arh.enqueue_autonomous_mail_tasks(
-                new_bounces,
-                new_replies,
-                adapter=adapter,
-                now_ts=now_dt.timestamp(),
-            )
-        except Exception:
-            auto_summary = {}
+                auto_summary = arh.enqueue_autonomous_mail_tasks(
+                    new_bounces,
+                    new_replies,
+                    adapter=adapter,
+                    now_ts=now_dt.timestamp(),
+                )
+            except Exception:
+                auto_summary = {}
 
-    unhandled_bounces = [b for b in new_bounces if not b.get("auto_handled")]
-    unhandled_replies = [r for r in new_replies if not r.get("auto_handled")]
+            try:
+                cdir_env = str(env.get("LEGAL_CASE_STATE_DIR") or os.environ.get("LEGAL_CASE_STATE_DIR") or "").strip()
+                cstore = cs.CaseStateStore(Path(cdir_env).expanduser() if cdir_env else None)
+                ceb.ingest_watch_events(
+                    cstore,
+                    replies=new_replies,
+                    bounces=new_bounces,
+                    today=now_dt.date(),
+                    notify_state=state,
+                    dry_run=False,
+                )
+            except Exception:
+                pass
 
-    briefing = format_realtime_mail_briefing(unhandled_bounces, unhandled_replies)
-    tg_token = str(env.get("TELEGRAM_BOT_TOKEN") or "").strip()
-    tg_chat = str(env.get("TELEGRAM_CHAT_ID") or "").strip()
-    sent_docs = 0
-    if tg_token and tg_chat:
-        for r in unhandled_replies[:4]:
-            muid = str(r.get("mail_uid") or "").strip()
-            if not muid:
-                continue
-            for att_path in adapter.download_reply_attachments(muid):
-                try:
-                    tg_send_document(tg_token, tg_chat, att_path, f"邮件附件：{att_path.name}")
-                    sent_docs += 1
-                except Exception:
-                    pass
+        unhandled_bounces = [b for b in new_bounces if not b.get("auto_handled")]
+        unhandled_replies = [r for r in new_replies if not r.get("auto_handled")]
 
-    notified = False
-    if briefing:
-        if send_fn is not None:
-            notified = send_fn(briefing) is not False
-        elif tg_token and tg_chat:
-            tg_send_text(tg_token, tg_chat, briefing)
-            notified = True
-    return {
-        "ok": True,
-        "bounces": len(new_bounces),
-        "replies": len(new_replies),
-        "auto_enqueued": len(auto_summary.get("enqueued_followups") or []),
-        "attachments_sent": sent_docs,
-        "notified": notified,
-    }
+        briefing = format_realtime_mail_briefing(unhandled_bounces, unhandled_replies)
+        tg_token = str(env.get("TELEGRAM_BOT_TOKEN") or "").strip()
+        tg_chat = str(env.get("TELEGRAM_CHAT_ID") or "").strip()
+        sent_docs = 0
+        if tg_token and tg_chat:
+            for r in unhandled_replies[:4]:
+                muid = str(r.get("mail_uid") or "").strip()
+                if not muid:
+                    continue
+                for att_path in adapter.download_reply_attachments(muid):
+                    try:
+                        tg_send_document(tg_token, tg_chat, att_path, f"邮件附件：{att_path.name}")
+                        sent_docs += 1
+                    except Exception:
+                        pass
+
+        notified = False
+        delivery_ok = True
+        if briefing:
+            try:
+                if send_fn is not None:
+                    notified = send_fn(briefing) is not False
+                    delivery_ok = notified
+                elif tg_token and tg_chat:
+                    tg_send_text(tg_token, tg_chat, briefing)
+                    notified = True
+            except Exception:
+                notified = False
+                delivery_ok = False
+
+        if delivery_ok:
+            dw.save_notify_state(ns_path, state)
+        return {
+            "ok": delivery_ok,
+            "bounces": len(new_bounces),
+            "replies": len(new_replies),
+            "auto_enqueued": len(auto_summary.get("enqueued_followups") or []),
+            "attachments_sent": sent_docs,
+            "notified": notified,
+        }
 
 
 class RealtimeSmsSubscriber:
@@ -433,7 +457,7 @@ class RealtimeSmsSubscriber:
                         since_ms=since_ms,
                         env=self.env,
                         opener=self.opener,
-                        limit=50,
+                        limit=sms_backlog.PAGE_SIZE,
                     )
                 except Exception as exc:
                     if not inline_items:
@@ -476,7 +500,8 @@ class RealtimeSmsSubscriber:
 
             cases_hint = ""
             signed_positions: set[int] = set()
-            portal_cards: list[tuple[str, dict[str, Any] | None, list[str]]] = []
+            portal_cards: list[tuple[str, dict[str, Any] | None, list[str], str]] = []
+            pending_portal_dedupes: set[str] = set()
 
             def _maybe_run_portal_read(sender_s: str, text_s: str) -> bool:
                 task = mpr.plan_portal_read_task(sender_s, text_s)
@@ -485,9 +510,8 @@ class RealtimeSmsSubscriber:
                 dedupe_k = hashlib.sha256(
                     f"{task['target_url']}|{task['target_organ']}|{task['submitted_date']}|{task['query_code']}".encode("utf-8")
                 ).hexdigest()[:20]
-                if now_ts - self._recent_portal_triggers.get(dedupe_k, 0.0) < 10800:
+                if dedupe_k in pending_portal_dedupes or (now_ts - self._recent_portal_triggers.get(dedupe_k, 0.0) < 10800):
                     return False
-                self._recent_portal_triggers[dedupe_k] = now_ts
                 runner = self.portal_read_fn or (
                     lambda t: mpr.execute_closed_loop_portal_intake(
                         t,
@@ -502,11 +526,13 @@ class RealtimeSmsSubscriber:
                 card = str((pres or {}).get("advisor_card") or "").strip()
                 if not card:
                     return False
+                pending_portal_dedupes.add(dedupe_k)
                 portal_cards.append(
                     (
                         card,
                         pres.get("reply_markup") if isinstance(pres.get("reply_markup"), dict) else None,
                         [str(p) for p in (pres.get("downloaded_files") or []) if str(p).strip()],
+                        dedupe_k,
                     )
                 )
                 return True
@@ -532,7 +558,7 @@ class RealtimeSmsSubscriber:
                             auto_resolved_positions.add(pos)
                             continue
                         if local_chk.get("status") == "MINIPROGRAM_ONLY_NEEDS_EXPORT" and local_chk.get("message"):
-                            portal_cards.append((str(local_chk["message"]), None, []))
+                            portal_cards.append((str(local_chk["message"]), None, [], ""))
                             auto_resolved_positions.add(pos)
                             continue
                     if not dry_run and _maybe_run_portal_read(c_sender, c_text):
@@ -564,6 +590,7 @@ class RealtimeSmsSubscriber:
                 self.env,
                 self.opener,
                 classify,
+                page_size=sms_backlog.PAGE_SIZE,
             )
             _, _, total_new = sda.filter_candidate_sms(selected, since_ms=since_ms)
             digest = sda.format_daily_sms_digest(actionable, total_scanned=total_new)
@@ -574,13 +601,14 @@ class RealtimeSmsSubscriber:
 
             notified = False
             portal_notified = False
+            portal_delivered = 0
             tg_token = str(self.env.get("TELEGRAM_BOT_TOKEN") or "").strip()
             tg_chat = str(self.env.get("TELEGRAM_CHAT_ID") or "").strip()
             if portal_cards and not dry_run:
                 import chat_activity
 
                 sender_cb = chat_activity.sender(self.send_fn)
-                for card_txt, card_kb, dl_files in portal_cards:
+                for card_txt, card_kb, dl_files, dedupe_k in portal_cards:
                     for fp in dl_files[:3]:
                         f_obj = Path(fp)
                         if tg_token and tg_chat and f_obj.is_file():
@@ -588,27 +616,44 @@ class RealtimeSmsSubscriber:
                                 tg_send_document(tg_token, tg_chat, f_obj, f"平台答复附件：{f_obj.name}")
                             except Exception:
                                 pass
-                    if tg_token and tg_chat and card_kb:
-                        tg_send_text(tg_token, tg_chat, card_txt, reply_markup=card_kb)
-                        portal_notified = True
-                    elif sender_cb is not None:
-                        if sender_cb(card_txt) is not False:
-                            portal_notified = True
-                    elif tg_token and tg_chat:
-                        tg_send_text(tg_token, tg_chat, card_txt)
-                        portal_notified = True
+                    card_sent = False
+                    try:
+                        if tg_token and tg_chat and card_kb:
+                            if chat_activity.recent():
+                                card_sent = bool(chat_activity.hold(card_txt, card_kb))
+                            else:
+                                tg_send_text(tg_token, tg_chat, card_txt, reply_markup=card_kb)
+                                card_sent = True
+                        elif sender_cb is not None:
+                            card_sent = sender_cb(card_txt) is not False
+                        elif tg_token and tg_chat:
+                            if chat_activity.recent():
+                                card_sent = bool(chat_activity.hold(card_txt, None))
+                            else:
+                                tg_send_text(tg_token, tg_chat, card_txt)
+                                card_sent = True
+                    except Exception:
+                        card_sent = False
+                    if card_sent:
+                        portal_delivered += 1
+                        if dedupe_k:
+                            self._recent_portal_triggers[dedupe_k] = now_ts
+                portal_notified = portal_delivered == len(portal_cards)
 
             if message and not dry_run:
                 import chat_activity
 
                 sender_cb = chat_activity.sender(self.send_fn)
-                if sender_cb is not None:
-                    notified = sender_cb(message) is not False
-                elif tg_token and tg_chat:
-                    tg_send_text(tg_token, tg_chat, message, parse_mode=None)
-                    notified = True
+                try:
+                    if sender_cb is not None:
+                        notified = sender_cb(message) is not False
+                    elif tg_token and tg_chat:
+                        tg_send_text(tg_token, tg_chat, message, parse_mode=None)
+                        notified = True
+                except Exception:
+                    notified = False
 
-            if message and not notified and not dry_run:
+            if ((message and not notified) or (portal_cards and not portal_notified)) and not dry_run:
                 return {
                     "ok": False,
                     "event": "send_failed",

@@ -47,6 +47,7 @@ def load_notify_state(path: Path, *, dry_run: bool = False) -> dict[str, Any]:
         "auto_planned_cases": {},
         "auto_blank_closure_done": [],
         "ingested_case_event_keys": [],
+        "resolved_triage_keys": [],
         "petition_queue_auth_alert_date": "",
         "triage": [],
         "retry_case_events": [],
@@ -143,6 +144,7 @@ def save_notify_state(path: Path, state: dict[str, Any]) -> None:
         "auto_planned_cases": dict(list((state.get("auto_planned_cases") or {}).items())[-100:]),
         "auto_blank_closure_done": list(state.get("auto_blank_closure_done") or [])[-100:],
         "ingested_case_event_keys": list(state.get("ingested_case_event_keys") or [])[-300:],
+        "resolved_triage_keys": list(state.get("resolved_triage_keys") or [])[-200:],
         "petition_queue_auth_alert_date": str(state.get("petition_queue_auth_alert_date") or ""),
         "triage_asked": state.get("triage_asked", ""),
         "delivered_alerts": state.get("delivered_alerts", [])[-400:],
@@ -155,7 +157,49 @@ def save_notify_state(path: Path, state: dict[str, Any]) -> None:
         "notify_state_recovered": state.get("notify_state_recovered", False),
     }
     with file_lock(path):
+        # Preserve triage items resolved concurrently (e.g., via Telegram button while a watch scan ran).
+        if path.is_file():
+            try:
+                disk = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                disk = None
+            if isinstance(disk, dict):
+                disk_resolved = [str(k) for k in (disk.get("resolved_triage_keys") or []) if str(k)]
+                if disk_resolved:
+                    merged_resolved = list(dict.fromkeys([*disk_resolved, *trimmed["resolved_triage_keys"]]))[-200:]
+                    resolved_set = set(merged_resolved)
+                    trimmed["resolved_triage_keys"] = merged_resolved
+                    trimmed["triage"] = [
+                        e for e in trimmed["triage"]
+                        if not isinstance(e, dict) or str(e.get("event_key") or "") not in resolved_set
+                    ]
+                    trimmed["retry_case_events"] = [
+                        e for e in trimmed["retry_case_events"]
+                        if not isinstance(e, dict) or str(e.get("event_key") or "") not in resolved_set
+                    ]
+                    seen = list(trimmed["ingested_case_event_keys"])
+                    seen_set = set(seen)
+                    for rk in disk_resolved:
+                        if rk not in seen_set:
+                            seen.append(rk)
+                            seen_set.add(rk)
+                    trimmed["ingested_case_event_keys"] = seen[-300:]
         atomic_write_json(path, trimmed, mode=0o600)
+
+
+def resolve_triage_atomic(
+    path: Path,
+    store: cs.CaseStateStore,
+    prefix: str,
+    *,
+    case_id: str | None = None,
+) -> dict[str, Any]:
+    """Atomically load, resolve, and persist a triage decision under the short state-file lock."""
+    with file_lock(path):
+        state = load_notify_state(path)
+        ceb.resolve_triage(store, state, prefix, case_id=case_id)
+        save_notify_state(path, state)
+        return state
 
 
 def resolve_triage_command(args, notify_state_path):
