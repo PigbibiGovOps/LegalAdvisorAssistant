@@ -78,6 +78,9 @@ class Server(socketserver.ThreadingUnixStreamServer):
         self.last_prune = 0
         super().__init__(str(path), Handler)
 
+    def serve_forever(self, poll_interval=0.05):
+        return super().serve_forever(poll_interval)
+
     def process_request(self, request, address):
         self.slots.acquire()
         try:

@@ -16,7 +16,6 @@ from typing import Any
 
 from business_content import business_key, pending_copy, refuse_duplicate, refuse_unresolved
 from submission_content import dispatch_key
-from approval_law import approval_check
 from approval_files import stored_inputs, within_file_scope
 from approval_cards import (
     format_batch_telegram_card,
@@ -185,6 +184,7 @@ class ApprovalStore(ApprovalUnits):
         payload_hash, file_hashes = approval_hashes(channel, payload)
         import proof_review
         proof_review.approval(dict(channel=channel, payload=payload))
+        from approval_law import approval_check  # noqa: PLC0415
         review = approval_check(channel, payload)
         now = time.time()
         with file_lock(self.store_dir / "units"):

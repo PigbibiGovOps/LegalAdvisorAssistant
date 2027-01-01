@@ -208,15 +208,15 @@ def check_kernel(ws, check):
                   res[0] == 0 and (ws / "MEMORY.md").read_text() == "ok")
             chat_turn(ws, check)
             cmd = ["python3", "-c", "import time, subprocess; from pathlib import Path; "
-                   "subprocess.Popen(['sh','-c','sleep 2; touch escaped'],start_new_session=True); "
+                   "subprocess.Popen(['sh','-c','sleep 0.35; touch escaped'],start_new_session=True); "
                    "Path('started').touch(); time.sleep(30)"]
             with subprocess.Popen(**launcher.build_launch(cmd, str(ws))) as proc:
-                for _ in range(100):
+                for _ in range(200):
                     if (ws / "started").exists() or proc.poll() is not None:
                         break
-                    time.sleep(.05)
+                    time.sleep(.01)
                 proc.kill()
-            time.sleep(2.1)
+            time.sleep(0.45)
             check("SB killing launcher kills detached descendants", (ws / "started").exists() and not (ws / "escaped").exists())
         finally:
             server.shutdown()

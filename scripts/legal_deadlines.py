@@ -390,6 +390,9 @@ class DeadlineError(RuntimeError):
     """Raised when a date, rule, or calendar is invalid."""
 
 
+_CALENDAR_CACHE: dict[tuple[str, int, int], "Calendar"] = {}
+
+
 @dataclass(frozen=True)
 class Calendar:
     holidays: frozenset[dt.date] = frozenset()
@@ -399,43 +402,56 @@ class Calendar:
     @classmethod
     def load(cls, path: Path | str | None = None) -> "Calendar":
         p = Path(path) if path else DEFAULT_CALENDAR
+        try:
+            st = p.stat()
+        except OSError:
+            return cls()
+        if not os.path.isfile(p):
+            return cls()
+        cache_key = (str(p), st.st_mtime_ns, st.st_size)
+        cached = _CALENDAR_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
         holidays: set[dt.date] = set()
         makeup: set[dt.date] = set()
         years: set[int] = set()
-        if p.is_file():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise DeadlineError(f"无法读取法定日历：{p}") from exc
+        for raw_y in data.get("covered_years") or []:
             try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-            except Exception as exc:
-                raise DeadlineError(f"无法读取法定日历：{p}") from exc
-            for raw_y in data.get("covered_years") or []:
-                try:
-                    years.add(int(raw_y))
-                except (TypeError, ValueError):
-                    continue
-            if not years and data.get("year") is not None:
-                try:
-                    years.add(int(data["year"]))
-                except (TypeError, ValueError):
-                    pass
-            for raw in data.get("holidays") or []:
-                try:
-                    d = dt.date.fromisoformat(str(raw))
-                    holidays.add(d)
-                    years.add(d.year)
-                except ValueError:
-                    continue
-            for raw in data.get("makeup_workdays") or []:
-                try:
-                    d = dt.date.fromisoformat(str(raw))
-                    makeup.add(d)
-                    years.add(d.year)
-                except ValueError:
-                    continue
-        return cls(
+                years.add(int(raw_y))
+            except (TypeError, ValueError):
+                continue
+        if not years and data.get("year") is not None:
+            try:
+                years.add(int(data["year"]))
+            except (TypeError, ValueError):
+                pass
+        for raw in data.get("holidays") or []:
+            try:
+                d = dt.date.fromisoformat(str(raw))
+                holidays.add(d)
+                years.add(d.year)
+            except ValueError:
+                continue
+        for raw in data.get("makeup_workdays") or []:
+            try:
+                d = dt.date.fromisoformat(str(raw))
+                makeup.add(d)
+                years.add(d.year)
+            except ValueError:
+                continue
+        cal = cls(
             holidays=frozenset(holidays),
             makeup_workdays=frozenset(makeup),
             covered_years=frozenset(years),
         )
+        if len(_CALENDAR_CACHE) > 32:
+            _CALENDAR_CACHE.clear()
+        _CALENDAR_CACHE[cache_key] = cal
+        return cal
 
     def uncovered_years(self, start: dt.date, end: dt.date) -> list[int]:
         lo, hi = min(start.year, end.year), max(start.year, end.year)

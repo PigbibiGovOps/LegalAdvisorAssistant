@@ -16,10 +16,19 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-try:
-    import pymupdf as fitz
-except ImportError:
-    fitz = None
+_FITZ_UNSET = object()
+_FITZ_MOD: object = _FITZ_UNSET
+
+
+def _get_fitz():
+    global _FITZ_MOD
+    if _FITZ_MOD is _FITZ_UNSET:
+        try:
+            import pymupdf as _pymupdf  # noqa: PLC0415
+            _FITZ_MOD = _pymupdf
+        except ImportError:
+            _FITZ_MOD = None
+    return _FITZ_MOD
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config" / "channels.json"
@@ -135,6 +144,7 @@ def extract_text(path: Path) -> str:
     if suf == ".docx":
         return extract_docx_text(path)
     if suf == ".pdf":
+        fitz = _get_fitz()
         if fitz is None:
             raise RuntimeError("pymupdf is required to inspect PDF files")
         doc = fitz.open(str(path))
@@ -146,6 +156,7 @@ def extract_text(path: Path) -> str:
 
 def check_pdf_layout(path: Path) -> list[str]:
     issues: list[str] = []
+    fitz = _get_fitz()
     if fitz is None:
         return ["pymupdf missing: cannot verify PDF page layout"]
     doc = fitz.open(str(path))
@@ -287,6 +298,7 @@ def document_layout(path, rules, *, main=True):
     if path.suffix.lower() != ".pdf":
         return []
     issues = check_pdf_layout(path) if main else []
+    fitz = _get_fitz() if rules.get("max_pages") else None
     if fitz and rules.get("max_pages"):
         with fitz.open(path) as pdf:
             if len(pdf) > int(rules["max_pages"]):

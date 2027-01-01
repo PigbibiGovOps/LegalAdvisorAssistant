@@ -7,11 +7,15 @@ cases (compliant packs, judicial court_online, womail & unified skill audit MUST
 from __future__ import annotations
 
 import isolated_home  # noqa: F401  (must stay first)
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
 import zipfile
 from pathlib import Path
 
@@ -25,15 +29,42 @@ GATE = SCRIPTS_DIR / "gate_check.py"
 PACK = SCRIPTS_DIR / "pack_evidence.py"
 sys.path.insert(0, str(SCRIPTS_DIR))
 import build_pleading as bp
+import gate_check
 from law_checks import run_law_checks
 import deadline_calc_checks
+import pack_evidence
 
 
-def run_gate(*extra_args: str) -> tuple[int, dict]:
+def run_gate_cli(*extra_args: str) -> tuple[int, dict]:
     cmd = [sys.executable, str(GATE), *extra_args, "--json"]
     res = subprocess.run(cmd, capture_output=True, text=True)
     data = json.loads(res.stdout)
     return res.returncode, data
+
+
+def run_gate(*extra_args: str) -> tuple[int, dict]:
+    buf = io.StringIO()
+    with patch.object(sys, "argv", [str(GATE), *extra_args, "--json"]), redirect_stdout(buf):
+        try:
+            rc = gate_check.main()
+        except SystemExit as exc:
+            rc = exc.code if isinstance(exc.code, int) else 1
+    return int(rc or 0), json.loads(buf.getvalue())
+
+
+def run_pack(*extra_args: str) -> SimpleNamespace:
+    out, err = io.StringIO(), io.StringIO()
+    with patch.object(sys, "argv", [str(PACK), *extra_args]), redirect_stdout(out), redirect_stderr(err):
+        try:
+            rc = pack_evidence.main()
+        except SystemExit as exc:
+            if isinstance(exc.code, int):
+                rc = exc.code
+            else:
+                if exc.code:
+                    print(exc.code, file=err)
+                rc = 1
+    return SimpleNamespace(returncode=int(rc or 0), stdout=out.getvalue(), stderr=err.getvalue())
 
 
 def make_pdf(path: Path, pages_text: list[str]) -> None:
@@ -90,7 +121,7 @@ def run_tests() -> None:
         # 1. Silent litigation isolation MUST block litigation mentions
         lit_txt = tmp / "lit.txt"
         lit_txt.write_text("本案虽经最高法再审裁定不属于行政诉讼受案范围，现举报如下。", encoding="utf-8")
-        rc, out = run_gate("--channel", "12389", "--doc", str(lit_txt), "--silent-litigation")
+        rc, out = run_gate_cli("--channel", "12389", "--doc", str(lit_txt), "--silent-litigation")
         check("NEG-1 静默隔离拦截涉诉词", rc == 1 and any("静默隔离" in e for e in out["errors"]), str(out["errors"]))
 
         # 2. Backtick / markdown residue MUST block (txt & docx)
@@ -183,7 +214,7 @@ def run_tests() -> None:
         )
 
         # 11. Real unified Skill directory MUST pass zero-PII audit
-        rc, out = run_gate("--channel", "skill-audit", "--skill-dir", str(SKILL_DIR))
+        rc, out = run_gate_cli("--channel", "skill-audit", "--skill-dir", str(SKILL_DIR))
         check("POS-1 统一legal-advisor技能目录零隐私审计", rc == 0, str(out["errors"]))
 
         # 12. End-to-end pack_evidence.py (email, 12388, court_online) -> gate_check.py MUST pass
@@ -203,13 +234,12 @@ def run_tests() -> None:
         check("POS-2b 沃邮箱压缩包过门禁放行", rc == 0, str(out["errors"]))
 
         jpg_dir = tmp / "jpg12388"
-        r2 = subprocess.run([
-            sys.executable, str(PACK),
+        r2 = run_pack(
             "--mode", "12388",
             "--input", f"证据1.jpg={sample_pdf}:1",
             "--input", f"证据2.jpg={sample_pdf}:2",
             "--output", str(jpg_dir),
-        ], capture_output=True, text=True)
+        )
         check("POS-3a pack_evidence(12388)拼图成功", r2.returncode == 0, r2.stdout.strip() or r2.stderr.strip())
         rc, out = run_gate(
             "--channel", "12388",
@@ -222,7 +252,7 @@ def run_tests() -> None:
         check("POS-3b 12388轻量图片包过门禁放行", rc == 0, str(out["errors"]))
 
         court_pdf = tmp / "证据1 行政复议决定书.pdf"
-        r3 = subprocess.run([sys.executable, str(PACK), "--mode", "court_online", "--input", str(sample_pdf), "--output", str(court_pdf)], capture_output=True, text=True)
+        r3 = run_pack("--mode", "court_online", "--input", str(sample_pdf), "--output", str(court_pdf))
         check("POS-4a pack_evidence(court_online)高清打包成功", r3.returncode == 0 and court_pdf.exists(), r3.stdout.strip() or r3.stderr.strip())
         rc, out = run_gate("--channel", "court_online", "--doc", str(court_pdf), "--attachment", str(court_pdf))
         check("POS-4b 人民法院在线服务合规包过门禁放行", rc == 0, str(out["errors"]))
@@ -277,25 +307,19 @@ def run_tests() -> None:
         p_ev = tmp / "EMS签收记录.pdf"
         make_pdf(p_ev, ["EMS delivery receipt."])
         out_12309_dir = tmp / "pack_12309"
-        res_p12309 = subprocess.run(
-            [
-                sys.executable,
-                str(PACK),
-                "--mode",
-                "12309",
-                "--input",
-                str(p_app),
-                "--input",
-                str(p_id),
-                "--input",
-                str(p_judg),
-                "--input",
-                str(p_ev),
-                "--output",
-                str(out_12309_dir),
-            ],
-            capture_output=True,
-            text=True,
+        res_p12309 = run_pack(
+            "--mode",
+            "12309",
+            "--input",
+            str(p_app),
+            "--input",
+            str(p_id),
+            "--input",
+            str(p_judg),
+            "--input",
+            str(p_ev),
+            "--output",
+            str(out_12309_dir),
         )
         slot_app = out_12309_dir / "监督申请书.pdf"
         slot_id = out_12309_dir / "申请人身份证明.pdf"

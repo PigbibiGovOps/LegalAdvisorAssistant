@@ -29,6 +29,9 @@ def _resolved_root(root):
     return root.resolve()
 
 
+_IMMUTABLE_PREFIX_CACHE: dict[tuple[str, str], str] = {}
+
+
 def _canonical_system_prefix(path: Path) -> Path:
     """Resolve root-owned, non-writable OS top-level directory symlinks (e.g. macOS /var -> /private/var)
     while leaving every user/tmp directory and file component below untouched for strict O_NOFOLLOW."""
@@ -36,37 +39,46 @@ def _canonical_system_prefix(path: Path) -> Path:
     parts = path.parts
     if not parts or parts[0] != os.sep:
         return path
-    cur = Path(os.sep)
+    cur_str = os.sep
     idx = 1
     while idx < len(parts):
+        part = parts[idx]
+        cached = _IMMUTABLE_PREFIX_CACHE.get((cur_str, part))
+        if cached is not None:
+            cur_str = cached
+            idx += 1
+            continue
         try:
-            parent_st = os.lstat(cur)
+            parent_st = os.lstat(cur_str)
         except OSError:
             break
         if parent_st.st_uid != 0 or (parent_st.st_mode & 0o022):
             break
-        nxt = cur / parts[idx]
+        nxt_str = os.path.join(cur_str, part)
         try:
-            st = os.lstat(nxt)
+            st = os.lstat(nxt_str)
         except OSError:
             break
         if stat.S_ISLNK(st.st_mode):
             if st.st_uid != 0:
                 break
             try:
-                resolved = nxt.resolve(strict=True)
+                resolved = Path(nxt_str).resolve(strict=True)
             except OSError:
                 break
             if not resolved.is_dir():
                 break
-            cur = resolved
+            res_str = str(resolved)
+            _IMMUTABLE_PREFIX_CACHE[(cur_str, part)] = res_str
+            cur_str = res_str
             idx += 1
             continue
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or (st.st_mode & 0o022):
             break
-        cur = nxt
+        _IMMUTABLE_PREFIX_CACHE[(cur_str, part)] = nxt_str
+        cur_str = nxt_str
         idx += 1
-    return cur.joinpath(*parts[idx:]) if idx < len(parts) else cur
+    return Path(cur_str).joinpath(*parts[idx:]) if idx < len(parts) else Path(cur_str)
 
 
 def _alias_pairs(paths):
@@ -133,11 +145,11 @@ def local_path(path):
 
 
 @contextmanager
-def directory_fd(path, parts=(), *, create=False):
-    base_path = Path(path).absolute()
+def directory_fd(path, parts=(), *, create=False, _canonical=False):
+    base_path = path if _canonical else Path(path).absolute()
     if ".." in base_path.parts or any(p == ".." for p in parts):
         raise PermissionError(REFUSED)
-    path = _canonical_system_prefix(base_path).joinpath(*parts)
+    path = (base_path if _canonical else _canonical_system_prefix(base_path)).joinpath(*parts)
     if ".." in path.parts:
         raise PermissionError(REFUSED)
     fd = os.open(path.anchor, DIR)
@@ -160,8 +172,8 @@ def directory_fd(path, parts=(), *, create=False):
         os.close(fd)
 
 
-def _open_regular(path, flags, *, create_parent=False):
-    with directory_fd(path.parent, create=create_parent) as parent:
+def _open_regular(path, flags, *, create_parent=False, _canonical=False):
+    with directory_fd(path.parent, create=create_parent, _canonical=_canonical) as parent:
         fd = os.open(path.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=parent)
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -171,7 +183,7 @@ def _open_regular(path, flags, *, create_parent=False):
 
 
 def open_local(path):
-    return os.fdopen(_open_regular(local_path(path), os.O_RDONLY), "rb")
+    return os.fdopen(_open_regular(local_path(path), os.O_RDONLY, _canonical=True), "rb")
 
 
 def read_text(path, *, errors="strict"):
@@ -194,26 +206,26 @@ def is_file(path):
 
 def is_dir(path):
     try:
-        with directory_fd(local_path(path)):
+        with directory_fd(local_path(path), _canonical=True):
             return True
     except OSError:
         return False
 
 
 def directory_names(path):
-    with directory_fd(local_path(path)) as parent:
+    with directory_fd(local_path(path), _canonical=True) as parent:
         return os.listdir(parent)
 
 
 def ensure_directory(path):
-    with directory_fd(local_path(path), create=True) as parent:
+    with directory_fd(local_path(path), create=True, _canonical=True) as parent:
         os.fchmod(parent, 0o700)
 
 
 @contextmanager
 def atomic_output(path, *, replace=True):
     path = local_path(path)
-    with directory_fd(path.parent, create=True) as parent:
+    with directory_fd(path.parent, create=True, _canonical=True) as parent:
         name = ".write-" + secrets.token_hex(16)
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
         try:
@@ -252,7 +264,7 @@ def seed_memory(path, source):
 @contextmanager
 def file_lock(path):
     path = local_path(path)
-    with os.fdopen(_open_regular(path.with_name("." + path.name + ".lock"), os.O_CREAT | os.O_RDWR, create_parent=True), "rb+") as lock:
+    with os.fdopen(_open_regular(path.with_name("." + path.name + ".lock"), os.O_CREAT | os.O_RDWR, create_parent=True, _canonical=True), "rb+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 

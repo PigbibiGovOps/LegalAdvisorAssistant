@@ -17,14 +17,16 @@ def modules(root, report):
         if path.is_relative_to(root / "adapters/local") or "__pycache__" in path.parts:
             continue
         name = ".".join(path.relative_to(root).with_suffix("").parts).removesuffix(".__init__")
-        report.write_text(json.dumps({"reason": "import", "module": name}))
         try:
             loaded = importlib.import_module(name)
+            if Path(loaded.__file__).resolve() != path.resolve():
+                raise ImportError("module shadowed")
         except ModuleNotFoundError as exc:
             report.write_text(json.dumps({"reason": "import", "module": exc.name or name}))
             raise
-        if Path(loaded.__file__).resolve() != path.resolve():
-            raise ImportError("module shadowed")
+        except BaseException:
+            report.write_text(json.dumps({"reason": "import", "module": name}))
+            raise
 
 
 def conversations(root, report):
@@ -33,10 +35,13 @@ def conversations(root, report):
     if not rows:
         raise ValueError("empty replay")
     for number, line in enumerate(rows, 1):
-        report.write_text(json.dumps(dict(reason="conversation", row=number)))
-        row = json.loads(line)
-        if replay(row) != list(map(expand, row["expect"])):
-            raise ValueError("message mismatch")
+        try:
+            row = json.loads(line)
+            if replay(row) != list(map(expand, row["expect"])):
+                raise ValueError("message mismatch")
+        except BaseException:
+            report.write_text(json.dumps(dict(reason="conversation", row=number)))
+            raise
 
 
 def main(root, mode, report, now):

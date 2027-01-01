@@ -123,18 +123,18 @@ def replay(root):
         return dict(status="AUTH_OK")
 
     def late():
-        time.sleep(.2)
+        time.sleep(.08)
         (root / "late").touch()
         return trace.unreadable("12315")
 
-    with patch.object(trace, "private_dir", return_value=root), patch.dict(trace.BUDGET, {"12315": .07}):
+    with patch.object(trace, "private_dir", return_value=root), patch.dict(trace.BUDGET, {"12315": .03}):
         with trace.scan():
             poll("court_online", lambda: court.read(signed), login, {})
             for channel in ("womail", "sms", "leads"):
                 trace.bounded(channel, lambda: dict(ok=True), None)
             poll("petition", expired, lambda: dict(AUTH, reason="timeout"), {})
             trace.bounded("12315", late, None)
-            time.sleep(.25)
+            time.sleep(.10)
         return trace.read("watch")[-1]["phases"]
 
 
@@ -207,9 +207,9 @@ def pagination(check):
 
 def renewal(check, root):
     state = {}
-    with patch.object(trace, "private_dir", return_value=root), patch.object(trace, "LOGIN_BUDGET", .1):
+    with patch.object(trace, "private_dir", return_value=root), patch.object(trace, "LOGIN_BUDGET", .03):
         with trace.scan():
-            snap = poll("petition", expired, lambda: time.sleep(.4), state)
+            snap = poll("petition", expired, lambda: time.sleep(.10), state)
         check("Interrupted renewal has priority but does not increment refusals",
               snap.get("renewal") == "timeout" and state.get("renew_first") == "petition"
               and not state.get("reauth_backoff"))
@@ -226,14 +226,14 @@ def renewal(check, root):
         check("Resume login first, distinguish refusal from backoff",
               order == ["login"] and failed["renewal"] == "refused" and blocked["renewal"] == "backoff"
               and state["reauth_backoff"]["petition"]["consecutive_failures"] == 1)
-    with patch.object(trace, "LOGIN_BUDGET", 1), patch.dict(trace.BUDGET, petition=.18), trace.scan():
+    with patch.object(trace, "LOGIN_BUDGET", .5), patch.dict(trace.BUDGET, petition=.08), trace.scan():
         sequence = iter([AUTH, dict(ok=True)])
         def read():
-            time.sleep(.06)
+            time.sleep(.02)
             return dict(next(sequence), left=trace.left())
-        retry = poll("petition", read, lambda: time.sleep(.22) or dict(status="AUTH_OK"), {})
+        retry = poll("petition", read, lambda: time.sleep(.09) or dict(status="AUTH_OK"), {})
         check("Login can exceed the full reading budget and the retry has its own clock",
-              retry["ok"] and retry["left"] > .05)
+              retry["ok"] and retry["left"] > .02)
 
 
 def preview(check, root):
@@ -295,7 +295,7 @@ def _consumer(root, body, page_text, slow=False, signed=False):
     page.locator.side_effect = lambda selector: control() if "password" in selector else button
     def emit(*args, **kwargs):
         if slow:
-            time.sleep(.5)
+            time.sleep(.15)
             (root / "late-page").touch()
         resp = SimpleNamespace(status=200, json=lambda: body, url="https://www.12315.cn/cuser/portal/listCase")
         page.on.call_args.args[1](resp)
@@ -344,9 +344,9 @@ def consumer(check, root):
             ok = _consumer(root, {"rows": []}, "")
         check("Two verified consumer tabs succeed", ok and ok["ok"])
         slow = root / "slow"
-        with trace.scan(), patch.dict(trace.BUDGET, {"12315": .2}):
+        with trace.scan(), patch.dict(trace.BUDGET, {"12315": .05}):
             answer = _consumer(slow, {}, "", True)
-        time.sleep(.55)
+        time.sleep(.18)
         check("Timed-out adapter closes the browser and cannot save a session or late diagnostic",
               answer is None and (slow / "closed").exists() and not (slow / "late-page").exists()
               and not list((slow / "consumer").rglob("*.json"))

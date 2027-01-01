@@ -1,5 +1,8 @@
 """Originals next to the state backup, against a fake rclone."""
 import isolated_home  # noqa: F401
+from contextlib import redirect_stderr, redirect_stdout
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -7,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import host_health
@@ -52,6 +56,54 @@ def cli(*args):
     return subprocess.run([sys.executable, "-I", backup.__file__, *args, "--remote", REMOTE], capture_output=True, text=True)
 
 
+def _fake_rclone(*argv):
+    cmd, *args = argv
+    home = Path.home()
+    def path(name):
+        return home / "cloud" / name.split(":", 1)[1] if name.startswith("gdrive:") else Path(name)
+    with (home / "log").open("a") as log:
+        print(cmd, *args, file=log)
+    if cmd == "listremotes":
+        return b"gdrive:\n"
+    if cmd == "lsjson" and "--recursive" in args and (home / "unlisted").exists():
+        raise subprocess.CalledProcessError(5, ["rclone", *argv])
+    if cmd == "lsjson":
+        base = path(args[0])
+        paths = base.rglob("*") if "--recursive" in args else base.glob("*")
+        rows = [
+            dict(
+                Path=str(p.relative_to(base)),
+                IsDir=False,
+                Hashes={"md5": hashlib.md5(p.read_bytes()).hexdigest()},
+            )
+            for p in paths
+            if p.is_file()
+        ]
+        return (json.dumps(rows) + "\n").encode()
+    if cmd == "cat":
+        return path(args[0]).read_bytes()
+    if cmd == "copyto":
+        if (home / "refuse").exists() and "originals" in args[1]:
+            raise subprocess.CalledProcessError(1, ["rclone", *argv])
+        src, dest = map(path, args[:2])
+        dest.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(src, dest)
+        return b""
+    if cmd == "deletefile":
+        path(args[0]).unlink()
+        return b""
+    raise subprocess.CalledProcessError(2, ["rclone", *argv])
+
+
+def run_cli(*args):
+    out, err = io.StringIO(), io.StringIO()
+    with patch.object(backup, "rclone", side_effect=_fake_rclone), \
+         patch.object(sys, "argv", [backup.__file__, *args, "--remote", REMOTE]), \
+         redirect_stdout(out), redirect_stderr(err):
+        rc = backup.main()
+    return SimpleNamespace(returncode=int(rc or 0), stdout=out.getvalue(), stderr=err.getvalue())
+
+
 def next_day():
     os.utime(backup.marker(), (1, 1))
 
@@ -79,20 +131,22 @@ def saving(home, objects, check):
     check("ORIGINALS state is saved although the cloud list fails", cli("backup").returncode == 0
           and backup.marker().exists() and set(lists()["pending"]) == {"cases/甲/同步.pdf", "cases/乙/决定书.pdf"})
     (home / "unlisted").unlink()
-    cli("backup")
+    run_cli("backup")
     texts = {p.read_text() for p in objects.iterdir()}
     check("ORIGINALS only local files are copied, no private files or links",
           texts == {"issued", "photo", "{}"} and not lists()["pending"])
     (home / "log").unlink()
-    cli("backup")
+    run_cli("backup")
     check("ORIGINALS a finished day is quiet", not (home / "log").exists())
     files.write_text(roots["inbox"] / "新.txt", "new")
     next_day()
-    with patch.object(originals, "digest", wraps=originals.digest) as read, patch.object(originals, "BUDGET", -1):
+    with patch.object(originals, "digest", wraps=originals.digest) as read, patch.object(originals, "BUDGET", -1), \
+         patch.object(backup, "rclone", side_effect=_fake_rclone):
         backup.backup(REMOTE)
         check("ORIGINALS without time the state is saved anyway", not read.called and backup.marker().stat().st_mtime > 1
               and len(lists()["pending"]) == 5)
-    with patch.object(originals, "digest", wraps=originals.digest) as read, patch.object(originals, "LIMIT", 2):
+    with patch.object(originals, "digest", wraps=originals.digest) as read, patch.object(originals, "LIMIT", 2), \
+         patch.object(backup, "rclone", side_effect=_fake_rclone):
         backup.backup(REMOTE)
         check("ORIGINALS unchanged files are not read again and large ones are named",
               read.call_count == 1 and lists()["skipped"] == ["inbox/新.txt"] and "新.txt" in host_health.file_notice("originals"))
@@ -102,12 +156,12 @@ def saving(home, objects, check):
     check("ORIGINALS the resumed run of a day saves its complete list", len(saved["entries"]) == 5 and not saved["pending"])
     (home / "refuse").touch()
     next_day()
-    cli("backup")
+    run_cli("backup")
     check("ORIGINALS one failing upload does not stop the state", list(lists()["pending"]) == ["inbox/新.txt"])
     (home / "refuse").unlink()
-    cli("backup")
+    run_cli("backup")
     next_day()
-    cli("backup")
+    run_cli("backup")
 
 
 def restoring(home, objects, check):
@@ -115,11 +169,11 @@ def restoring(home, objects, check):
     check("RESTORE rehearsal is silent", (result.returncode, result.stdout, host_health.named("restore")) == (0, "", []))
     ruling = next(p for p in objects.iterdir() if p.read_text() == "issued")
     ruling.write_text("broken")
-    cli("recover")
+    run_cli("recover")
     check("RESTORE rehearsal names a damaged file", "决定书.pdf" in host_health.file_notice("restore"))
     next_day()
-    cli("backup")
-    check("RESTORE the damaged copy is replaced", ruling.read_text() == "issued" and not cli("recover").returncode
+    run_cli("backup")
+    check("RESTORE the damaged copy is replaced", ruling.read_text() == "issued" and not run_cli("recover").returncode
           and not host_health.named("restore"))
     next(p for p in objects.iterdir() if p.read_text() == "photo").unlink()
     for folder in ("LegalCases", "legal-advisor", ".config"):
@@ -133,12 +187,12 @@ def restoring(home, objects, check):
           and backup.paths()["MEMORY.md"].read_text() == "记忆")
     other = roots["inbox"] / "新.txt"
     other.write_text("different")
-    check("RESTORE a different local file is kept and named", "新.txt" in cli("recover", "--apply").stdout
+    check("RESTORE a different local file is kept and named", "新.txt" in run_cli("recover", "--apply").stdout
           and other.read_text() == "different")
     archive = max((home / "cloud/private/法律顾问备份").glob("*.tar.gz"))
     backup.snapshot(archive)
-    check("RESTORE archive from before this version", not cli("recover").returncode
-          and "没有包含原件" in cli("recover", "--apply").stdout)
+    check("RESTORE archive from before this version", not run_cli("recover").returncode
+          and "没有包含原件" in run_cli("recover", "--apply").stdout)
     archive.write_bytes(b"broken")
     check("RESTORE broken archive fails", cli("recover").returncode == 1)
 

@@ -47,11 +47,33 @@ if [ "$1" = --provision ]; then
   exit 0
 fi
 mkdir -p "$ADVISOR_WS"/{inbox,outbound,skills,scripts/adapters/local}
-python3 -I - "$REPO_ROOT/scripts" "$ADVISOR_WS/MEMORY.md" "$REPO_ROOT/advisor/MEMORY.md" <<'PYTHON'
+python3 -I - "$REPO_ROOT/scripts" "$ADVISOR_WS/MEMORY.md" "$REPO_ROOT/advisor/MEMORY.md" "$ADVISOR_WS" "${LEGAL_CASE_STATE_DIR:-$HOME/LegalCases/案件状态}" <<'PYTHON'
+import os
 import sys
+from pathlib import Path
+
 sys.path.insert(0, sys.argv[1])
 from trusted_files import seed_memory
-seed_memory(*sys.argv[2:])
+seed_memory(sys.argv[2], sys.argv[3])
+
+ws = sys.argv[4]
+state_dir = sys.argv[5]
+ws_scripts = os.path.join(ws, "scripts")
+os.environ["ADVISOR_WORKSPACE"] = ws
+if os.path.isdir(ws_scripts):
+    sys.path.insert(0, ws_scripts)
+    try:
+        import portal_playbooks as pp
+        pp.sync_playbooks_markdown()
+    except Exception:
+        pass
+    if os.path.isdir(state_dir):
+        try:
+            import case_state as cs
+            store = cs.CaseStateStore(Path(state_dir))
+            store.write_digest(Path(ws) / "ACTIVE_CASES_DIGEST.md")
+        except Exception:
+            pass
 PYTHON
 
 # Create the local B-level autonomy policy once; never overwrite owner edits.
@@ -74,8 +96,10 @@ for legacy in legal-case-strategy legal-pleading-workflow petition-supervision-w
 done
 
 # Keepalive timer is retired in favor of Just-In-Time layered auth (password -> silent SMS -> QR on active demand)
-systemctl --user disable --now session-keepalive.timer 2>/dev/null || true
-rm -f "$HOME/.config/systemd/user/session-keepalive.timer" "$HOME/.config/systemd/user/session-keepalive.service"
+if [ -f "$HOME/.config/systemd/user/session-keepalive.timer" ] || [ -f "$HOME/.config/systemd/user/session-keepalive.service" ]; then
+  systemctl --user disable --now session-keepalive.timer 2>/dev/null || true
+  rm -f "$HOME/.config/systemd/user/session-keepalive.timer" "$HOME/.config/systemd/user/session-keepalive.service"
+fi
 # Ensure headless Chromium symlink exists in ~/.local/bin so build_pleading.py & Playwright run natively
 if sandbox_enabled; then
   if [ ! -x "$HOME/.local/bin/chromium" ]; then
@@ -92,14 +116,6 @@ elif ! command -v chromium >/dev/null 2>&1 && [ -d "$HOME/.cache/ms-playwright" 
     mkdir -p "$HOME/.local/bin"
     ln -sfn "$CHROME_FOUND" "$HOME/.local/bin/chromium"
   fi
-fi
-
-# Ensure PORTAL_PLAYBOOKS.md is synced from persistent self-learned store (never wiping learned rules)
-ADVISOR_WORKSPACE="$ADVISOR_WS" python3 -c "import sys; sys.path.insert(0, '$ADVISOR_WS/scripts'); import portal_playbooks as pp; pp.sync_playbooks_markdown()" || true
-
-# Refresh read-only ACTIVE_CASES_DIGEST.md from durable case_state store if present
-if [ -d "${LEGAL_CASE_STATE_DIR:-$HOME/LegalCases/案件状态}" ]; then
-  python3 "$ADVISOR_WS/scripts/case_state.py" digest --output "$ADVISOR_WS/ACTIVE_CASES_DIGEST.md" >/dev/null 2>&1 || true
 fi
 
 # Sync agy headless permissions so MEMORY.md / skills / LegalCases edits never get falsely blocked
