@@ -497,7 +497,7 @@ def plan_portal_read_task(
         target_url = target_url or "https://www.12315.cn/"
     elif "信息公开" in body or "依申请公开" in body or "ysqgk" in target_url:
         kind = "info_disclosure_reply"
-        target_url = target_url or "https://ysqgk.gd.gov.cn/"
+        target_url = target_url or "https://ysqgk.gd.gov.cn/200001/query"
     elif "12309" in f"{sender} {body}" or ("检察" in body and not target_url):
         kind = "procuratorate_reply"
         target_url = target_url or "https://www.12309.gov.cn/"

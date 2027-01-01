@@ -24,6 +24,8 @@ from .base import (
 )
 
 PHONE_RE = re.compile(r"^1[3-9]\d{9}$")
+DEFAULT_GD_YSQGK_PORTAL_URL = "https://ysqgk.gd.gov.cn/200001/query"
+_UNIT_ID_RE = re.compile(r"^\d{4,12}$")
 
 
 def resolve_gd_ysqgk_phone(phone: str = "", env: dict[str, str] | os._Environ[str] = os.environ) -> str:
@@ -58,14 +60,36 @@ class GdYsqgkAdapter(BaseChannelAdapter):
 
     channel_id = "gd_ysqgk"
     display_name = "广东省政府信息公开依申请系统"
-    portal_url = "https://ysqgk.gd.gov.cn/"
+    portal_url = DEFAULT_GD_YSQGK_PORTAL_URL
     requires_call_brief = False
+
+    def _resolve_portal_url(self, payload: dict[str, Any] | None = None) -> str:
+        """Resolve a live unit-scoped URL (`ysqgk.gd.gov.cn/<unit_id>/query`) since the bare root returns 404/error."""
+        data = payload if isinstance(payload, dict) else {}
+        explicit = str(data.get("portal_url") or "").strip()
+        if explicit.startswith(("https://", "http://")):
+            return explicit
+        unit_id = str(data.get("unit_id") or "").strip()
+        if _UNIT_ID_RE.match(unit_id):
+            suffix = "index" if str(data.get("portal_mode") or "").strip().lower() == "apply" else "query"
+            return f"https://ysqgk.gd.gov.cn/{unit_id}/{suffix}"
+        env_url = os.environ.get("GD_YSQGK_PORTAL_URL", "").strip()
+        if env_url.startswith(("https://", "http://")):
+            return env_url
+        return self.portal_url
+
+    @property
+    def login_url(self) -> str:
+        return self._resolve_portal_url()
 
     def _is_logged_in_page(self, page: Any) -> bool:
         url = page.url.lower()
         on_login_page = (
             "login" in url
-            or page.locator("input[placeholder*='短信验证码']:visible, input[placeholder*='手机验证码']:visible").count() > 0
+            or page.locator(
+                "#phone:visible, #captcha:visible, .vericode-frame:visible, "
+                "input[placeholder*='短信验证码']:visible, input[placeholder*='手机验证码']:visible"
+            ).count() > 0
             or page.locator("button:has-text('获取验证码'):visible").count() > 0
         )
         has_workspace_marker = (
@@ -101,7 +125,7 @@ class GdYsqgkAdapter(BaseChannelAdapter):
         import captcha_solver
         page = run.page
         mobile = resolve_gd_ysqgk_phone(run.phone, run.site.env)
-        if run.visit(self.portal_url):
+        if run.visit(self._resolve_portal_url()):
             return "persistent_profile"
         self._prepare_login_page(page)
         for tab_txt in ("短信登录", "验证码登录", "手机验证码登录", "短信验证码登录"):
@@ -115,32 +139,39 @@ class GdYsqgkAdapter(BaseChannelAdapter):
                     pass
 
         phone_inp = page.locator(
-            "input[placeholder*='手机']:visible, input[type='tel']:visible, "
+            "#phone:visible, input[placeholder*='手机']:visible, input[type='tel']:visible, "
             "input[name*='phone']:visible, input[name*='mobile']:visible"
         ).first
         run.fill(phone_inp, mobile, "phone")
         # Optional graphic captcha before sending SMS
         cap_inp = page.locator(
-            "input[placeholder*='图形']:visible, input[placeholder*='图片']:visible, "
-            "input[name*='captcha']:visible, input[name*='picCode']:visible"
+            "#imageCaptcha:visible, input[placeholder*='图形']:visible, input[placeholder*='图片']:visible, "
+            "input[name*='imageCaptcha']:visible, input[name*='picCode']:visible, input[name*='captcha']:visible"
         ).first
         if cap_inp.count():
             image = aph.find_nearby_captcha_image(page, cap_inp, trigger_focus=False)
             run.picture(cap_inp, image, captcha_solver.CaptchaSpec(label="广东依申请公开图形验证码"))
         send_btn = page.locator(
-            "button:has-text('获取验证码'):visible, button:has-text('发送验证码'):visible, "
+            ".vericode-frame:visible, button:has-text('获取验证码'):visible, button:has-text('发送验证码'):visible, "
             "a:has-text('获取验证码'):visible, span:has-text('获取验证码'):visible, "
             "button:has-text('发送短信'):visible"
         ).first
         preset = run.site.env.get("GD_YSQGK_SMS_PRESET") or "gd-ysqgk-login"
         otp = run.sms(send_btn, preset)
         otp_inp = page.locator(
-            "input[placeholder*='短信']:visible, input[placeholder*='验证码']:visible, "
-            "input[name*='sms']:visible, input[name*='code']:visible"
-        ).last
+            "input#captcha:visible, input[placeholder*='短信']:visible, "
+            "input[name*='sms']:visible, input[name*='code']:visible, input[placeholder*='验证码']:visible"
+        ).first
+        if otp_inp.count() and cap_inp.count():
+            # Avoid refilling #imageCaptcha if generic placeholder matched first
+            try:
+                if otp_inp.get_attribute("id") == "imageCaptcha":
+                    otp_inp = page.locator("input#captcha:visible, input[placeholder*='短信']:visible, input[placeholder*='验证码']:visible").last
+            except Exception:
+                pass
         run.fill(otp_inp, otp, "phone")
         submit_btn = page.locator(
-            "button:has-text('登录'):visible, button:has-text('查询'):visible, "
+            ".okBtn:visible, button:has-text('登录'):visible, button:has-text('查询'):visible, "
             "button:has-text('确定'):visible, input[type='submit']:visible"
         ).first
         run.click(submit_btn, "confirm")
@@ -170,7 +201,7 @@ class GdYsqgkAdapter(BaseChannelAdapter):
             try:
                 self.sessions.restore_browser(ctx, self.channel_id)
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
-                resp = page.goto(self.portal_url, wait_until="domcontentloaded", timeout=30000)
+                resp = page.goto(self._resolve_portal_url(), wait_until="domcontentloaded", timeout=30000)
                 page.wait_for_timeout(2000)
                 if self._is_logged_in_page(page):
                     self.sessions.save_session_state(self.channel_id, ctx, page.url)
@@ -243,7 +274,7 @@ class GdYsqgkAdapter(BaseChannelAdapter):
                         received.add("invalid")
 
                 page.on("response", _on_resp)
-                resp = page.goto(self.portal_url, wait_until="domcontentloaded", timeout=30000)
+                resp = page.goto(self._resolve_portal_url(), wait_until="domcontentloaded", timeout=30000)
                 page.wait_for_timeout(2500)
                 if not self._is_logged_in_page(page):
                     if login_feedback.page_site_down(page, resp):
@@ -423,7 +454,7 @@ class GdYsqgkAdapter(BaseChannelAdapter):
         organ = str(payload.get("target_organ") or payload.get("organ") or "").strip()
         summary = str(payload.get("summary") or "").strip()
         agent_goal = str(payload.get("agent_goal") or "").strip() or self._default_ysqgk_agent_goal(organ, summary)
-        target_url = str(payload.get("portal_url") or self.portal_url)
+        target_url = self._resolve_portal_url(payload)
         field_values = {str(k): str(v) for k, v in (payload.get("field_values") or {}).items()}
         if organ and "target_organ" not in field_values:
             field_values["target_organ"] = organ

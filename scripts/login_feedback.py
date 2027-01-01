@@ -161,7 +161,7 @@ CHALLENGE_KINDS = {kind for kind, _ in _CHALLENGES}
 
 
 _SITE_DOWN = re.compile(
-    r"出错了|找不到(?:此|该|您要的)?页面|页面不存在|页面未找到|网页无法访问|系统(?:升级|维护)|维护中|服务(?:不可用|暂停)"
+    r"出错了|找不到(?:此|该|您要的)?页面|页面不存在|页面未找到|网页无法访问|系统(?:正在)?(?:升级|维护)|维护升级|维护中|服务(?:不可用|暂停)"
     r"|暂停服务|badgateway|serviceunavailable|notfound|gatewaytimeout|^[45]\d\d(?!\d)")
 
 
@@ -174,7 +174,7 @@ def site_down(title, body, fields=0, status=0):
     head, words = compact(title or ""), compact(body or "")
     if status == 404 and len(words) <= 400:
         return True
-    return bool(_SITE_DOWN.search(head) or (len(words) <= 200 and _SITE_DOWN.search(words)))
+    return bool(_SITE_DOWN.search(head) or (len(words) <= 500 and _SITE_DOWN.search(words)))
 
 
 def page_site_down(page, response=None):

@@ -83,7 +83,7 @@
       "display_name": "广东省政府信息公开依申请系统",
       "adapter": "gd_ysqgk",
       "default_track": "supervision",
-      "portal_url": "https://ysqgk.gd.gov.cn/",
+      "portal_url": "https://ysqgk.gd.gov.cn/200001/query",
       "allowed_extensions": [
         ".pdf",
         ".jpg",

@@ -138,7 +138,7 @@ def more(root, check):
         chat.answer = WORDY.replace("LOGIN_BUTTON", "START_LOGIN")
         chat.ask(text)
         rec = br.consume_ready_post_login_resume()
-        check("One continuation only " + text, chat.sent == SUCCESS and len(chat.agent) == 1
+        check("One continuation only without permanent login chatter " + text, chat.sent == [] and len(chat.agent) == 1
               and rec and rec["user_prompt"] == text and not br.consume_ready_post_login_resume())
         msg = chat_login.continuation(rec, "1")
         state = {"conversation_id": "unrelated"}
@@ -150,8 +150,22 @@ def more(root, check):
         scope = turn_guard.scope_env(msg)["ADVISOR_SCOPE"]
         check("Isolated agent gets only original request", text in cmd[2] and "禁止打开其他" in cmd[2]
               and "另一案" not in cmd[2] and "--conversation" not in cmd and state["conversation_id"] == "unrelated"
-              and context.exists() and chat.sent == SUCCESS + [chat.answer]
+              and context.exists() and chat.sent == [chat.answer]
               and not turn_guard.permitted("advisor_ops", ["check-cases", "--channel", "petition"], scope))
+    # Live mid-task login sends one ephemeral progress message, edits in place if slow, and deletes it on finish.
+    live_sent = []
+    live_reply = chat_login.Reply(WEB, NAME, "查一下行政复议的进度", live_sent.append, None)
+    live_reply.destination = ("mock", "chat")
+    live_reply.progress_id = 31
+    live_proc = Mock(returncode=0)
+    live_proc.poll.return_value = None
+    live_proc.communicate.side_effect = [subprocess.TimeoutExpired("login", 40), ('{"ok":true,"status":"AUTH_OK"}', "")]
+    with patch("tg_client.tg_edit_text") as edit_msg, patch("tg_client.tg_delete_message") as del_msg, \
+            patch("chat_login.ready", return_value=True):
+        live_reply.watch(live_proc, ExitStack(), None)
+    check("Live mid-task login edits ephemeral progress in place and deletes without permanent chatter",
+          edit_msg.call_count == 1 and edit_msg.call_args.args[2] == 31
+          and del_msg.call_count == 1 and del_msg.call_args.args[-1] == 31 and live_sent == [])
     br._post_login_resume_path().write_text(json.dumps(dict(user_prompt=ASK, status="LOGIN_OK", expires_at=1e12)))
     check("Discard old login-only continuation", br.consume_ready_post_login_resume() is None)
 
@@ -282,13 +296,25 @@ def progress(root, check):
     events = []
     with patch.object(br.subprocess, "Popen", return_value=proc), patch.object(br.launcher, "enabled", return_value=False), \
             patch("time.monotonic", side_effect=lambda: now[0]), patch("time.sleep", side_effect=lambda s: now.__setitem__(0, now[0]+1)):
-        br._run_with_keepalive(["agy"], str(root), None, stage_fn=lambda: "正在帮你查询" if now[0] < 25 else "正在帮你登录",
+        br._run_with_keepalive(["agy"], str(root), None, stage_fn=lambda: "正在帮你查询" if now[0] < 50 else "正在帮你登录",
             progress_start_fn=lambda s: events.append((now[0], s)) or 17,
             progress_edit_fn=lambda n, s: events.append((now[0], n, s)), progress_clear_fn=lambda n: events.append(("del", n)))
-    check("One edited line after 20 seconds, no elapsed or hints, then deleted",
-          events[0] == (20, "正在帮你查询，好了告诉你。") and events[-1] == ("del",17)
+    check("One edited line after 45 seconds, no elapsed or hints, then deleted",
+          events[0] == (45, "正在帮你查询，好了告诉你。") and events[-1] == ("del", 17)
           and any(e[1:] == (17, "正在帮你登录，好了告诉你。") for e in events)
           and not any(any(k in str(e[-1]) for k in ("秒", "并行", "「停」")) for e in events))
+    # Short Q&A turns (<45s) rely on Telegram typing indicator with zero placeholder bubbles.
+    now_short = [0]
+    proc_short = Mock(stdout=None, stderr=None, returncode=0)
+    proc_short.poll.side_effect = lambda: None if now_short[0] < 30 else 0
+    short_events = []
+    with patch.object(br.subprocess, "Popen", return_value=proc_short), patch.object(br.launcher, "enabled", return_value=False), \
+            patch("time.monotonic", side_effect=lambda: now_short[0]), patch("time.sleep", side_effect=lambda s: now_short.__setitem__(0, now_short[0]+1)):
+        br._run_with_keepalive(["agy"], str(root), None, stage_fn=lambda: "正在结合案卷和法规核对",
+            progress_start_fn=lambda s: short_events.append(s) or 19,
+            progress_edit_fn=lambda n, s: short_events.append((n, s)), progress_clear_fn=lambda n: short_events.append(("del", n)))
+    check("Short turn (<45s) emits zero progress chatter", short_events == []
+          and br._infer_initial_stage_from_prompt("分项和兜底也看不出来咨询吧") == "正在结合案卷和法规核对")
 
 
 def interrupted(root, check):

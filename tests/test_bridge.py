@@ -2139,18 +2139,18 @@ def run_tests() -> None:
             else:
                 os.environ["POST_LOGIN_RESUME_FILE"] = old_resume_env
         check(
-            "BR-41 耗时超过旧阈值仍直接登录，旧按钮可继续使用",
+            "BR-41 耗时超过旧阈值仍直接登录且不发多余过程话，旧按钮可继续使用",
             clean41 == "方便时点一下完成验证。"
             and btns41 == ["petition:guangdong"]
             and len(launched41) == 1 and "guangdong" in launched41[0]
-            and not cards41 and texts41[0] == "好，我来登录广东省网上信访。"
+            and not cards41 and not texts41
             and resume_created_on_click
             and len(cb_cmds41) == 1
             and "petition" in cb_cmds41[0]
             and "guangdong" in cb_cmds41[0]
             and cb_cleared41 == [4101]
             and bool(cb_ans41),
-            f"launched={launched41} cards={cards41} cb_cmds={cb_cmds41} resume_ok={resume_created_on_click}",
+            f"launched={launched41} cards={cards41} texts={texts41} cb_cmds={cb_cmds41} resume_ok={resume_created_on_click}",
         )
         # 42. Shared-code batch renders 1 consolidated card (deduped attachments) and groups in /pending
         store42 = aps.ApprovalStore(ws / "approvals_42")

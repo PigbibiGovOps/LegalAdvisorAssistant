@@ -167,6 +167,11 @@ class Reply:
         self.progress_id = None
         self.followup = ""
 
+    @property
+    def silent_mid_task(self):
+        """True when login is triggered mid-task to auto-continue an owner request (no permanent chatter)."""
+        return bool(self.prompt) and not self.followup
+
     def parse(self, output):
         try:
             data = json.loads(output)
@@ -179,14 +184,16 @@ class Reply:
         data = self.parse(output)
         site = self.label or "网站"
         if rc == 0 and data.get("status", "AUTH_OK" if data.get("ok") is True else "") == "AUTH_OK":
-            self.send(f"{self.label}登好了。" if self.label else "登好了。")
             if self.followup:
+                self.send(f"{self.label}登好了。" if self.label else "登好了。")
                 import followup_login
                 channel, _, url = self.spec.removeprefix("web:").partition("|")
                 followup_login.resume(self.followup, channel.partition(":")[0], url)
             else:
                 resumed = ready(self.spec, data)
-                if self.prompt and not resumed:
+                if not self.silent_mid_task:
+                    self.send(f"{self.label}登好了。" if self.label else "登好了。")
+                elif not resumed:
                     topic = turn_guard.extract_task_qualifier(self.prompt)
                     if topic:
                         self.send(f"「{topic}」没能自动接着办，请再发一次。")
@@ -222,10 +229,13 @@ class Reply:
 
     def progress(self, proc, challenges):
         if proc.poll() is None and not self.pending(challenges):
-            from tg_client import tg_send_text_id
+            from tg_client import tg_edit_text, tg_send_text_id
             text = f"还在登录{self.label}，暂时没收到网站的确认。" if self.label else "还在登录，暂时没收到网站的确认。"
             if self.destination:
-                self.progress_id = tg_send_text_id(*self.destination, text)
+                if self.progress_id:
+                    tg_edit_text(*self.destination, self.progress_id, text)
+                else:
+                    self.progress_id = tg_send_text_id(*self.destination, text)
             else:
                 self.send(text)
 
@@ -280,7 +290,8 @@ class Reply:
 
     def start(self, cmd, env, execute, challenges):
         from telegram_agy_bridge import save_post_login_resume
-        self.send(f"好，我来登录{self.label}。")
+        if not self.silent_mid_task:
+            self.send(f"好，我来登录{self.label}。")
         if self.prompt:
             save_post_login_resume(self.spec, self.prompt)
         if execute:
@@ -292,11 +303,22 @@ class Reply:
         lease.enter_context(chat_activity.foreground())
         if env.get("TELEGRAM_BOT_TOKEN") and env.get("TELEGRAM_CHAT_ID"):
             self.destination = env["TELEGRAM_BOT_TOKEN"], env["TELEGRAM_CHAT_ID"]
+            if self.silent_mid_task:
+                from tg_client import tg_send_text_id
+                try:
+                    hint = f"正在登录{self.label}，稍后直接给你结果…" if self.label else "正在登录网站，稍后直接给你结果…"
+                    self.progress_id = tg_send_text_id(*self.destination, hint)
+                except Exception:
+                    self.progress_id = None
         try:
             proc = subprocess.Popen(cmd, cwd=private_cwd(), env=dict(env, CHAT_LOGIN="1"),
                                     stdout=subprocess.PIPE, text=True, start_new_session=True)
             threading.Thread(target=self.watch, args=(proc, lease, challenges), daemon=True).start()
         except (OSError, RuntimeError):
+            if self.progress_id and self.destination:
+                from tg_client import best_effort, tg_delete_message
+                best_effort(tg_delete_message, *self.destination, self.progress_id)
+                self.progress_id = None
             lease.close()
             self.finish(-1, "")
 
