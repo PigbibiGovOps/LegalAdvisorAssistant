@@ -39,6 +39,7 @@
 ## 三、命名、视觉验收与提交前门禁
 
 - 案件根目录自然中文平铺 `.pdf` + `.docx`（无 `01_` 数字前缀、无下划线、证据序号与名称单空格分隔，如 `证据1 行政复议决定书.pdf`）；法院送达文书归入 `法院送达文书/`，结构化底稿归入 `案卷备忘/`。
+- **证据图片入卷分流**：纸质法律文书手机实拍统一用 `scripts/enhance_scan_pdf.py`（自动去桌边、拉正、白底黑字并保留红章/彩码）；邮寄信封、挂号信回执、快递面单、实物/现场照片、证件照及彩色页面截图一律保留原图色彩与构图（`enhance_scan_pdf.py --mode original` 或 `auto` 自动保真），严禁漂白成扫描件。
 - 无纸化线上立案（如 **人民法院在线服务 `court_online`**）默认自动加载受保护档案中的去底电子签名。纸质手签时在 `closing` 设置 `"signature_image": false`，签名和日期可以留空。协议可用 `closing` 数组分别列出双方的落款。
 - 段落式和表格式原有字段均可继续使用。也可以按文种需要填写 `type`（中文文书类型）、`court`、`parties`、`claims`、`facts`（事实与理由）、`signature` 或 `signature_image`、`date`。证据清单 `manifest` 可选，每项填 `number`、`name`、`proves`（可留空）、`source`（PDF 或图片路径）、`source_pages`（从 1 起）、`origin` 和 `kind`（`original` 或 `copy`）。正文用 `{{证据1}}` 引用。脚本生成目录、合订本和同名 `.manifest.json`，清单留在文书旁供核对，不随件上传。
 - 生成后必用 PyMuPDF 逐页渲染验收并运行：
