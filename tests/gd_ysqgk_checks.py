@@ -379,3 +379,6 @@ def run(check, root):
     _check_prepare_guards(check, root, mgr)
     _check_recipient_guards(check, root, mgr)
     _check_response_url_filter(check)
+    from submission_review_checks import run as run_submission_review_checks
+
+    run_submission_review_checks(check, root)

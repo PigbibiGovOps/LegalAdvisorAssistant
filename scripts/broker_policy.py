@@ -33,6 +33,7 @@ ADVISOR = {
     "cancel": "approval-id reason",
     "resolve-unknown": "approval-id outcome note receipt-no",
     "list-approvals": "status limit",
+    "verify-submission": "approval-id recent !live",
     "check-inbox": "limit !include-sent",
 }
 TABLE = {
