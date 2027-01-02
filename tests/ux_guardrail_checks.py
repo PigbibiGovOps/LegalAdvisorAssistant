@@ -28,18 +28,20 @@ def _check_chat_login_notifiers(check) -> None:
         return True
 
     with patch.dict(os.environ, {"ADVISOR_AUTONOMOUS_MODE": "1", "CHAT_LOGIN": ""}):
-        p_fn, t_fn = chat_login.notifiers(fake_photo, fake_send)
+        p_fn, t_fn = chat_login.notifiers(fake_photo, fake_send, login_only=True)
         p_fn("img.png")
         r1 = t_fn("请回复短信验证码", reply_markup={"inline_keyboard": []})
     silent_blocked = r1 is False and not sent_texts and not sent_photos
 
     sent_texts.clear()
     with patch.dict(os.environ, {"ADVISOR_AUTONOMOUS_MODE": "", "ADVISOR_SILENT_LOGIN": "", "CHAT_LOGIN": ""}):
-        _, t_fn = chat_login.notifiers(fake_photo, fake_send)
+        _, t_fn = chat_login.notifiers(fake_photo, fake_send, login_only=True)
         r_noise = t_fn("政务平台提示验证码不对，我先停下了。")
         r_card = t_fn("请完成短信核验", reply_markup={"inline_keyboard": [[{"text": "确认", "callback_data": "x"}]]})
-    mid_noise_blocked = r_noise is True and r_card is True and len(sent_texts) == 1 and "短信核验" in sent_texts[0][0]
-    check("UX-P0-1 静默登录拦截无操作噪声并保留真实交互卡片", silent_blocked and mid_noise_blocked, f"s={silent_blocked} n={mid_noise_blocked}")
+        _, t_general = chat_login.notifiers(fake_photo, fake_send)
+        r_approval = t_general("待批单：平台提示稍后再试，请确认是否提交。")
+    mid_noise_blocked = r_noise is True and r_card is True and r_approval is True and len(sent_texts) == 2 and "待批单" in sent_texts[1][0]
+    check("UX-P0-1 静默登录拦截无操作噪声并保留真实交互与非登录审批卡", silent_blocked and mid_noise_blocked, f"s={silent_blocked} n={mid_noise_blocked}")
 
 
 def _check_broker_and_web_autonomous_guard(check) -> None:

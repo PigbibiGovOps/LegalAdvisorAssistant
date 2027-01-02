@@ -138,7 +138,7 @@ def _prepare_output(store: aps.ApprovalStore, result: dict[str, Any], *, notify:
     return _model_view(output, [rec, *store.list_records(status="PENDING")])
 
 
-def _make_tg_notifiers(enabled: bool):
+def _make_tg_notifiers(enabled: bool, *, login_only: bool = False):
     tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not (enabled and tg_token and tg_chat):
@@ -160,7 +160,7 @@ def _make_tg_notifiers(enabled: bool):
             print("[advisor_ops] Telegram text delivery failed", file=sys.stderr, flush=True)
             return False
 
-    return chat_login.notifiers(_send_photo, _send_text)
+    return chat_login.notifiers(_send_photo, _send_text, login_only=login_only)
 
 
 def _clean_receipt_label(raw: Any) -> str:
@@ -276,7 +276,7 @@ def _run_smart_login(
     allow_web_takeover: bool = False,
     allow_human_fallback: bool = True,
 ) -> int:
-    send_photo, send_text = _make_tg_notifiers(notify_telegram)
+    send_photo, send_text = _make_tg_notifiers(notify_telegram, login_only=True)
     res = channel_login.login(
         adapter,
         ttl_seconds=ttl,
@@ -793,7 +793,7 @@ def main() -> int:
             validate_public_portal_url(args.url)
             import portal_login as pl
             auto_silent, eff_notify = ux_guards.autonomous_login_flags(args)
-            send_photo, send_text = _make_tg_notifiers(eff_notify)
+            send_photo, send_text = _make_tg_notifiers(eff_notify, login_only=True)
             res = pl.smart_login_url(
                 args.channel,
                 args.url,
@@ -1029,7 +1029,7 @@ def main() -> int:
 
             validate_public_portal_url(eff_url)
             eff_notify = ux_guards.autonomous_notify(args.notify_telegram)
-            send_photo, send_text = _make_tg_notifiers(eff_notify)
+            send_photo, send_text = _make_tg_notifiers(eff_notify, login_only=True)
             sess = sm.SessionManager()
             eff_channel = web_profile(eff_url, eff_channel)
             runner = war.WebAgentRunner(
