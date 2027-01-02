@@ -28,18 +28,20 @@ def _check_chat_login_notifiers(check) -> None:
         return True
 
     with patch.dict(os.environ, {"ADVISOR_AUTONOMOUS_MODE": "1", "CHAT_LOGIN": ""}):
-        p_fn, t_fn = chat_login.notifiers(fake_photo, fake_send)
+        p_fn, t_fn = chat_login.notifiers(fake_photo, fake_send, login_only=True)
         p_fn("img.png")
         r1 = t_fn("请回复短信验证码", reply_markup={"inline_keyboard": []})
     silent_blocked = r1 is False and not sent_texts and not sent_photos
 
     sent_texts.clear()
     with patch.dict(os.environ, {"ADVISOR_AUTONOMOUS_MODE": "", "ADVISOR_SILENT_LOGIN": "", "CHAT_LOGIN": ""}):
-        _, t_fn = chat_login.notifiers(fake_photo, fake_send)
+        _, t_fn = chat_login.notifiers(fake_photo, fake_send, login_only=True)
         r_noise = t_fn("政务平台提示验证码不对，我先停下了。")
         r_card = t_fn("请完成短信核验", reply_markup={"inline_keyboard": [[{"text": "确认", "callback_data": "x"}]]})
-    mid_noise_blocked = r_noise is True and r_card is True and len(sent_texts) == 1 and "短信核验" in sent_texts[0][0]
-    check("UX-P0-1 静默登录拦截无操作噪声并保留真实交互卡片", silent_blocked and mid_noise_blocked, f"s={silent_blocked} n={mid_noise_blocked}")
+        _, t_general = chat_login.notifiers(fake_photo, fake_send)
+        r_approval = t_general("待批单：平台提示稍后再试，请确认是否提交。")
+    mid_noise_blocked = r_noise is True and r_card is True and r_approval is True and len(sent_texts) == 2 and "待批单" in sent_texts[1][0]
+    check("UX-P0-1 静默登录拦截无操作噪声并保留真实交互与非登录审批卡", silent_blocked and mid_noise_blocked, f"s={silent_blocked} n={mid_noise_blocked}")
 
 
 def _check_broker_and_web_autonomous_guard(check) -> None:
@@ -282,6 +284,35 @@ def _check_waiting_receipts_sms_and_watch_mute(check) -> None:
     check("UX-P1-4b/P2 等待事项提案号、款项含案名、短信建议具体化及全局静默开关", bool(subj) and "行政裁定" in subj and receipt_ok and sms_ok and wp_ok, f"subj={subj!r} rcpt={receipt_rows} wp={wp_ok}")
 
 
+def _check_natural_progress_copy(check) -> None:
+    import parallel_worker_pool as pwp
+    import telegram_agy_bridge as br
+    import turn_guard as tg
+
+    chatty = "旧的没有了，系统关了，就汇总下一共多少案件，一二审再审检察院属于同一个的报一个"
+    q_chatty = tg.extract_task_qualifier(chatty)
+    st_chatty = br._infer_initial_stage_from_prompt(chatty)
+    q_region = tg.extract_task_qualifier("省里和市里的案件分开算一下")
+    st_region = br._infer_initial_stage_from_prompt("省里和市里的案件分开算一下")
+    q_clean = tg.extract_task_qualifier("好的，帮我查一下示例市司法局信息公开答复进度")
+    st_clean = br._infer_initial_stage_from_prompt("好的，帮我查一下示例市司法局信息公开答复进度")
+    par_blocked = not pwp.can_dispatch_in_parallel({"text": chatty}, state={})
+    ok = (
+        q_chatty == ""
+        and st_chatty == "正在帮你汇总整理案件"
+        and q_region == ""
+        and st_region == "正在帮你汇总整理案件"
+        and q_clean == "示例市司法局信息公开答复进度"
+        and st_clean == "正在查询「示例市司法局信息公开答复进度」"
+        and par_blocked
+    )
+    check(
+        "UX-P2-5 进度文案不复读截断口语、自然概括汇总类意图且剥离寒暄前缀",
+        ok,
+        f"q={q_chatty!r}/{q_region!r}/{q_clean!r} st={st_chatty!r}/{st_region!r}/{st_clean!r} par={par_blocked}",
+    )
+
+
 def run(check) -> None:
     _check_chat_login_notifiers(check)
     _check_broker_and_web_autonomous_guard(check)
@@ -291,3 +322,4 @@ def run(check) -> None:
     _check_parallel_pool_guardrails(check)
     _check_continuation_and_nudge_context(check)
     _check_waiting_receipts_sms_and_watch_mute(check)
+    _check_natural_progress_copy(check)

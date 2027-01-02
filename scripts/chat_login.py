@@ -71,10 +71,13 @@ def _silent_login_mode():
     return os.getenv("ADVISOR_AUTONOMOUS_MODE") == "1" or os.getenv("ADVISOR_SILENT_LOGIN") == "1"
 
 
-def notifiers(photo, send):
-    if _silent_login_mode():
+def notifiers(photo, send, *, login_only: bool = False):
+    if (managed() or login_only) and _silent_login_mode():
         return (lambda *_a, **_k: None), (lambda *_a, **_k: False)
     if not managed():
+        if not login_only:
+            return photo, send
+
         def guarded(text, **kwargs):
             if not kwargs and _MID_LOGIN_NOISE.search(str(text or "")):
                 return True

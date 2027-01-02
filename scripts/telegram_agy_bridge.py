@@ -1880,36 +1880,8 @@ def is_urgent_correction(msg: dict) -> bool:
 
 def _infer_initial_stage_from_prompt(prompt_text: str) -> str:
     """Pick a natural initial progress label from the owner's current request, qualified with specific matter names."""
-    t = str(prompt_text or "").strip()
-    if t.startswith("[系统自动续跑]"):
-        site_label, cont_topic = turn_guard.extract_continuation_context(t)
-        head = f"{site_label}已登录" if site_label else "已登录"
-        if re.search(r"portal-read|读取|查收|查询|查一下", t):
-            return f"{head}，正在接着读取「{cont_topic}」" if cont_topic else f"{head}，正在接着读取答复内容"
-        return f"{head}，正在接着处理「{cont_topic}」" if cont_topic else f"{head}，正在接着处理刚才的事项"
-    if login_router.only(t):
-        return "正在帮你登录"
-    topics = turn_guard.extract_task_qualifiers(t)
-    if len(topics) >= 2:
-        if len(topics) == 2:
-            return f"正在一并处理「{topics[0]}」与「{topics[1]}」"
-        return f"正在一并处理「{topics[0]}」等 {len(topics)} 件事"
-    topic = topics[0] if topics else ""
-    if re.search(r"起草|拟写|代写|帮我写|写一份", t):
-        return f"正在起草「{topic}」" if topic else "正在帮你起草文书"
-    if re.search(r"在线立案|网上立案|预填|填表|填写|提起.*上诉|行政二审|上诉提交|事项申请|在线阅卷|阅卷申请|上传材料|上传诉讼材料", t):
-        return f"正在为你填表准备「{topic}」" if topic else "正在为你填表准备"
-    if re.search(r"处理.*(?:回复|答复|邮件|来信|意见|裁定|通知)", t):
-        return f"正在核对「{topic}」并拟写方案" if topic else "正在核对答复并拟写应对方案"
-    if re.search(r"查一下|查询|帮我查|查查|查看|查进度|看看|核对|核查", t):
-        if topic:
-            return f"正在查询「{topic}」"
-        return "正在核查法院在线平台" if "法院" in t else "正在帮你查询"
-    if topic:
-        return f"正在处理「{topic}」"
-    if re.search(r"咨询|驳回|上诉|复议|起诉|策略|可行|法条|法律|规定|公开|案子|案件|文书|证据|理由", t):
-        return "正在结合案卷和法规核对"
-    return turn_guard.NEUTRAL
+    import ux_guards
+    return ux_guards.infer_initial_stage(prompt_text)
 
 
 def _format_live_progress_text(stage_label: str, elapsed: float) -> str:

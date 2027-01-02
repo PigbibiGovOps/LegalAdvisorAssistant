@@ -15,7 +15,7 @@ _CONTINUATION_PREFIXES = (
     "改一下", "不对", "错了", "重新", "还有刚才", "加上", "把刚才", "再加",
     "另外", "忘了说", "顺便",
     "不止", "除了", "还有", "我们的", "那个", "这个", "那两", "这两", "那几", "这几",
-    "那件", "这件", "为什么", "怎么", "是不是", "对啊", "不是", "其实",
+    "那件", "这件", "旧的", "为什么", "怎么", "是不是", "对啊", "不是", "其实",
     "前面", "刚才", "上面", "你说的", "你刚才",
 )
 
@@ -200,3 +200,103 @@ def portal_auth_advice_line(
         action = portal_login_action(profile_key, btn_spec, portal_url)
         return f"{prefix}该平台登录态已过期，点下方按钮{action}，我会自动打开平台读取处理意见原文、入卷算期并给出下一步建议。"
     return f"{prefix}该平台登录态已过期，直接回复「登录{portal_label}」我来发起登录流程，登好后会自动读取处理意见原文、入卷算期并给出下一步建议。"
+
+
+_CONVERSATIONAL_NOISE_RE = re.compile(
+    r"属于|同一个|报一个|算一个|算一件|一共|多少|没有了|没了|关了|算了|不用|不要|别再|"
+    r"是不是|为什么|怎么|如果|因为|所以|但是|不过|其实|已经|觉得|以为|只要|除了|其他|都是|全部|分开算|按.+算"
+)
+_CHATTY_START_RE = re.compile(
+    r"^(?:旧的|新的|那个|这个|这里|那里|不是|没有|没|不|别|就|只|都|也|还|再|那(?!封|份|条)|这(?!封|份|条))"
+)
+_CHATTY_END_RE = re.compile(r"[吗呢吧啊呀哦哈啦]$")
+_PROCEDURAL_LIST_RE = re.compile(
+    r"^(?:[一二三再初终]审|一二审|再审|检察院|法院|复议|起诉|上诉|信访|行政|民事|刑事|案件|案子|和|与|及|、)+$"
+)
+_VAGUE_REGION_ONLY_RE = re.compile(r"(?:^|[的和与及在到向从给把将])(?:省里|市里|区里|县里)")
+_STAGE_RULES = (
+    (re.compile(r"起草|拟写|代写|帮我写|写一份"), "正在起草「{topic}」", "正在帮你起草文书"),
+    (re.compile(r"在线立案|网上立案|预填|填表|填写|提起.*上诉|行政二审|上诉提交|事项申请|在线阅卷|阅卷申请|上传材料|上传诉讼材料"), "正在为你填表准备「{topic}」", "正在为你填表准备"),
+    (re.compile(r"处理.*(?:回复|答复|邮件|来信|意见|裁定|通知)"), "正在核对「{topic}」并拟写方案", "正在核对答复并拟写应对方案"),
+)
+_SUMMARY_INTENT_RE = re.compile(r"汇总|统计|梳理|整理|合并|去重|一共多少|算一下|清单|明细|对账")
+_QUERY_INTENT_RE = re.compile(r"查一下|查询|帮我查|查查|查看|查进度|看看|核对|核查")
+_LEGAL_TOPIC_RE = re.compile(r"咨询|驳回|上诉|复议|起诉|策略|可行|法条|法律|规定|公开|案子|案件|文书|证据|理由|分析|评估|对比|判断")
+
+
+def is_natural_matter_clause(clause: str, *, docket_re: re.Pattern[str]) -> bool:
+    """Reject conversational chatter/meta-instructions so progress text never quotes raw broken sentences."""
+    if docket_re.search(clause):
+        return True
+    if _CONVERSATIONAL_NOISE_RE.search(clause):
+        return False
+    if _CHATTY_START_RE.search(clause) or _CHATTY_END_RE.search(clause):
+        return False
+    if _PROCEDURAL_LIST_RE.fullmatch(clause) or _VAGUE_REGION_ONLY_RE.search(clause):
+        return False
+    return True
+
+
+def _infer_continuation_stage(t: str) -> str:
+    import turn_guard
+
+    site_label, cont_topic = turn_guard.extract_continuation_context(t)
+    head = f"{site_label}已登录" if site_label else "已登录"
+    if re.search(r"portal-read|读取|查收|查询|查一下", t):
+        return f"{head}，正在接着读取「{cont_topic}」" if cont_topic else f"{head}，正在接着读取答复内容"
+    return f"{head}，正在接着处理「{cont_topic}」" if cont_topic else f"{head}，正在接着处理刚才的事项"
+
+
+def pick_matter_clause(
+    cleaned: str,
+    *,
+    polite_re: re.Pattern[str],
+    generic_re: re.Pattern[str],
+    cue_re: re.Pattern[str],
+    docket_re: re.Pattern[str],
+) -> str:
+    """Select the first clean, non-conversational matter clause from owner text."""
+    for raw in re.split(r"[。！？!?；;，,\n]", cleaned)[:8]:
+        clause = raw.strip(" ，,、：:；;“”\"'「」")
+        if not clause or generic_re.fullmatch(clause):
+            continue
+        stripped = polite_re.sub("", clause).strip(" ，,、：:；;")
+        if not stripped or generic_re.fullmatch(stripped) or not cue_re.search(stripped):
+            continue
+        if not is_natural_matter_clause(stripped, docket_re=docket_re):
+            continue
+        stripped = re.sub(r"^(?:关于|针对|把|将|给)\s*", "", stripped).strip()
+        if len(re.findall(r"[\u4e00-\u9fff]", stripped)) >= 3:
+            return stripped
+    return ""
+
+
+def _infer_single_stage(t: str, topic: str, neutral: str) -> str:
+    for pat, topic_tmpl, bare in _STAGE_RULES:
+        if pat.search(t):
+            return topic_tmpl.format(topic=topic) if topic else bare
+    if _SUMMARY_INTENT_RE.search(t):
+        if topic:
+            return f"正在整理「{topic}」"
+        return "正在帮你汇总整理案件" if re.search(r"案件|案子|审|检察|立案|诉|件", t) else "正在帮你整理汇总"
+    if _QUERY_INTENT_RE.search(t):
+        return f"正在查询「{topic}」" if topic else ("正在核查法院在线平台" if "法院" in t else "正在帮你查询")
+    if topic:
+        return f"正在处理「{topic}」"
+    return "正在结合案卷和法规核对" if _LEGAL_TOPIC_RE.search(t) else neutral
+
+
+def infer_initial_stage(prompt_text: str) -> str:
+    """Pick a natural initial progress label without quoting raw conversational fragments."""
+    import login_router
+    import turn_guard
+
+    t = str(prompt_text or "").strip()
+    if t.startswith("[系统自动续跑]"):
+        return _infer_continuation_stage(t)
+    if login_router.only(t):
+        return "正在帮你登录"
+    topics = turn_guard.extract_task_qualifiers(t)
+    if len(topics) >= 2:
+        return f"正在一并处理「{topics[0]}」与「{topics[1]}」" if len(topics) == 2 else f"正在一并处理「{topics[0]}」等 {len(topics)} 件事"
+    return _infer_single_stage(t, topics[0] if topics else "", turn_guard.NEUTRAL)
