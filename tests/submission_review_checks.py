@@ -245,6 +245,10 @@ def _check_post_submit_and_alerts(check) -> None:
         {"channel": "womail", "payload": {"to": ["a@example.gov.cn"]}},
         {"to": ["b@example.gov.cn"], "verified_in_sent": False},
     )
+    ok_cc_mail = review_post_submit_receipt(
+        {"channel": "womail", "payload": {"to": ["a@example.gov.cn"], "cc": ["cc@example.gov.cn"]}},
+        {"recipients": ["a@example.gov.cn", "cc@example.gov.cn"], "verified_in_sent": True},
+    )
     sent_alerts: list[str] = []
     out_bad = ao._handle_auto_sent_notification(
         {"ok": True, "status": "SUBMITTED", "receipt": bad_receipt},
@@ -266,6 +270,7 @@ def _check_post_submit_and_alerts(check) -> None:
         ok_rev["passed"] and "portal_live_readback_match" in ok_rev["checks"]
         and bad_receipt["post_submit_review"]["passed"] is False and bool(bad_receipt.get("review_warning"))
         and not bad_mail["passed"] and len(bad_mail["mismatches"]) == 2
+        and ok_cc_mail["passed"] and "womail_recipients_match" in ok_cc_mail["checks"]
         and out_bad.get("review_alert") is True and out_bad.get("notified_telegram") is True
         and len(sent_alerts) == 1 and "提交后复核发现异常" in sent_alerts[0]
         and not out_ok.get("review_alert") and not sent_ok,
@@ -305,17 +310,28 @@ def _check_verify_cli_and_broker(check, root: Path) -> None:
     })
     ok_audit = verify_stored_submissions(store, recent=5)
     store.mark_submitted(r2["approval_id"], {
+        "receipt_no": "200019202700000002",
+        "portal_url": "https://ysqgk.gd.gov.cn/200019/choice",
+        "post_submit_review": {
+            "passed": False,
+            "actual_organ": "示例错误机关",
+            "mismatches": ["回执页显示受理机关「示例错误机关」，与目标机关「广州市公安局」不一致。"],
+        },
+    })
+    preserved_audit = verify_stored_submissions(store, recent=5)
+    store.mark_submitted(r2["approval_id"], {
         "receipt_no": "200043202700000002",
         "portal_url": "https://ysqgk.gd.gov.cn/200043/choice",
     })
     bad_audit = verify_stored_submissions(store, recent=5)
     op = operation("advisor_ops", ["verify-submission", "--recent", "5"])
     check(
-        "SR-5 verify-submission audits stored records and is authorized via broker_policy",
+        "SR-5 verify-submission audits stored records, preserves stored anomalies, and is broker-allowed",
         ok_audit["ok"] is True and ok_audit["passed_count"] == 2
+        and preserved_audit["ok"] is False and preserved_audit["failed_count"] == 1
         and bad_audit["ok"] is False and bad_audit["failed_count"] == 1
         and op.tool == "advisor_ops" and op.argv()[:1] == ["verify-submission"],
-        (ok_audit, bad_audit, op),
+        (ok_audit, preserved_audit, bad_audit, op),
     )
 
 

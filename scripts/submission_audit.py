@@ -83,12 +83,16 @@ def _review_ysqgk_receipt(
 def _review_womail_receipt(
     payload: Mapping[str, Any], receipt: Mapping[str, Any], checks: list[str], mismatches: list[str],
 ) -> None:
-    expected_to = {addr.lower() for addr in addresses(payload, "to")}
-    actual_to = {addr.lower() for addr in addresses({"to": receipt.get("to") or receipt.get("recipients") or []}, "to")}
-    if expected_to and actual_to:
+    if receipt.get("to"):
+        expected = {addr.lower() for addr in addresses(payload, "to")}
+        actual = {addr.lower() for addr in addresses({"to": receipt.get("to")}, "to")}
+    else:
+        expected = {addr.lower() for field in ("to", "cc", "bcc") for addr in addresses(payload, field)}
+        actual = {addr.lower() for addr in addresses({"to": receipt.get("recipients") or []}, "to")}
+    if expected and actual:
         record_check(
-            actual_to == expected_to, "womail_recipients_match",
-            f"实际收件人（{sorted(actual_to)}）与已批收件人（{sorted(expected_to)}）不一致。",
+            actual == expected, "womail_recipients_match",
+            f"实际收件人（{sorted(actual)}）与已批收件人（{sorted(expected)}）不一致。",
             checks, mismatches,
         )
     verified = receipt.get("verified_in_sent")
@@ -210,17 +214,22 @@ def _audit_one_record(
     others = [r for r in all_submitted if first_str(r, "approval_id") != aid]
     pre = review_pre_submit_target(ch, payload, prior_records=others, env=env)
     post = review_post_submit_receipt(rec, receipt, live_rows=(live_rows_by_channel or {}).get(ch), env=env)
-    mismatches = list(dict.fromkeys([*pre.get("mismatches", []), *post.get("mismatches", [])]))
+    stored_post = submap(receipt, "post_submit_review")
+    mismatches = list(dict.fromkeys([
+        *pre.get("mismatches", []), *post.get("mismatches", []), *(stored_post.get("mismatches") or []),
+    ]))
+    checks = list(dict.fromkeys([
+        *pre.get("checks", []), *post.get("checks", []), *(stored_post.get("checks") or []),
+    ]))
     return {
         "approval_id": aid, "channel": ch, "status": first_str(rec, "status"),
         "target_organ": first_str(post, "expected_organ") or first_str(rec, "target_label"),
         "expected_unit_id": first_str(post, "expected_unit_id"),
         "actual_unit_id": first_str(post, "actual_unit_id"),
-        "actual_organ": first_str(post, "actual_organ"),
+        "actual_organ": first_str(post, "actual_organ") or first_str(stored_post, "actual_organ"),
         "receipt_no": first_str(post, "receipt_no"), "portal_url": first_str(post, "portal_url"),
         "summary": first_str(rec, "summary")[:80], "passed": not mismatches,
-        "checks": list(dict.fromkeys([*pre.get("checks", []), *post.get("checks", [])])),
-        "mismatches": mismatches,
+        "checks": checks, "mismatches": mismatches,
     }
 
 
