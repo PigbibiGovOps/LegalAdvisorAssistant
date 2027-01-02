@@ -859,16 +859,16 @@ def run_tests() -> None:
              "case_refs": {"ledger_dir": "行政诉讼/（2026）示例行初9002号"}, "events": []},
         ]
         with patch.dict(os.environ, {"CASE_SEARCH_DB": str(db_path)}):
-            m_unique = cem_mod.match_case(mock_cases, "WT4400002026121199999", "反映工单0199099988887777666处理结果", "")
+            m_unique = cem_mod.match_case(mock_cases, "WT202601010001", "反映工单0199099988887777666处理结果", "")
             m_disamb = cem_mod.match_case(
                 mock_cases,
-                "WT4400002026121126661",
+                "WT202601010002",
                 "示例市公安局 【请转示例省公安厅警务督察总队】 涉及12345工单0199052111330284401核查问题",
                 "",
             )
-            m_ambig = cem_mod.match_case(mock_cases, "WT4400002026121188888", "仅提及工单0199052111330284401无特定机关", "")
-            m_id_guard = cem_mod.match_case(mock_cases, "WT4400002026121177777", "当事人身份证440106199001011234来信", "")
-            m_prefix_guard = cem_mod.match_case(mock_cases, "WT4400002026121166666", "反映工单0199088877776666555处理结果", "")
+            m_ambig = cem_mod.match_case(mock_cases, "WT202601010003", "仅提及工单0199052111330284401无特定机关", "")
+            m_id_guard = cem_mod.match_case(mock_cases, "WT202601010004", "当事人身份证440106199001011234来信", "")
+            m_prefix_guard = cem_mod.match_case(mock_cases, "WT202601010005", "反映工单0199088877776666555处理结果", "")
         check(
             "Archive DB exact match resolves unique and subject-disambiguated work orders while blocking ID cards and prefix collisions",
             m_unique == ("lit-9002", "exact")
@@ -891,7 +891,7 @@ def run_tests() -> None:
                 "organ": "示例市公安局",
                 "subject": "【请转示例省公安厅警务督察总队】",
                 "closure": "reply",
-                "case_ref": "WT4400002026121126661",
+                "case_ref": "WT202601010002",
                 "reply_date": "2026-12-31",
                 "notice_text": long_notice,
                 "summary": f"示例市公安局有了答复，{long_notice[:100]}。请看看有无异议，需要复查/复核的话告诉我。",
