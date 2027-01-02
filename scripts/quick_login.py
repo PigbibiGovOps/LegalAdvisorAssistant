@@ -198,7 +198,7 @@ class Quick:
             words = login_sms.keywords(origin(self.page.url), self.adapter.display_name, "")
         try:
             code = sr.poll_sms_otp(self.adapter.channel_id, since_ms=since, env=self.site.env,
-                                   keywords=words, timeout_seconds=min(self.site.timeout, 40),
+                                   keywords=words, timeout_seconds=min(self.site.timeout, 58),
                                    extract=sr.unique_login_code)
         except sr.SmsRelayError:
             raise Incomplete("sms") from None
@@ -270,7 +270,7 @@ class Quick:
                 ).first
                 if sms_inp.count():
                     self._confirm_guangdong(sms_inp, since)
-                    self.wait(18)
+                    self.wait(22)
                     return
         raise Incomplete("timeout")
 

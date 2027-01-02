@@ -76,7 +76,7 @@ class LoginLoop:
     def available(self, obs):
         f = self.form
         if f.submission and vision.kind(obs) == "second_factor":
-            return "sms", ["picture_code", "sms_code"] if self.pending or f.code else []
+            return "sms", login_sms.with_picture(f, "sms", ("sms_code",)) if self.pending or f.code else []
         has_password = f.user and f.pwd and not self.site.password_attempted
         hints = " ".join(str(e["text"]) + e["placeholder"] + e.get("wrapper", "") for e in obs["elements"])
         password_visible = any(e["type"] == "password" or re.search(r"(?:密码|账密)登录", controls.compact(e["text"]))
@@ -85,12 +85,12 @@ class LoginLoop:
         if f.submission and (self.done_once or not only_sms):
             return f.submission.method, []
         if has_password and self.method != "sms" and not only_sms:
-            return "password", ["account", "password", "picture_code"]
+            return "password", ["account", "password", *login_sms.with_picture(f, "password")]
         return "sms", self.sms_keys(only_sms)
 
     def sms_keys(self, only_sms):
         f = self.form
-        keys = ["picture_code"]
+        keys = login_sms.with_picture(f, "sms")
         if self.site.interactive or sms_relay.is_sms_relay_configured(f.env):
             if f.phone:
                 keys.append("phone")
@@ -187,6 +187,8 @@ class LoginLoop:
         elif kind == "send":
             if "password" in f.filled:
                 raise Unsafe("请先切换短信方式")
+            if self.site.need_picture and "picture_code" not in f.filled:
+                raise Unsafe("请先填写新的图形码")
             f.sms_window.request(f, lambda: self.verify(handle, meta))
         try:
             self.follow(handle, kind, meta)
@@ -295,6 +297,7 @@ class LoginLoop:
             if meta["slider"] and meta["active"] and not self.tried(obs, "drag", idx):
                 return dict(action="drag", method=self.method, target_id=idx)
             if ((not meta["filled"] or self.site.need_picture) and controls.field_allowed(meta, "picture_code")
+                    and login_sms.can_picture(self.form, self.method or "sms")
                     and re.search("图形|图片|图中|算式|计算|结果|等于|加减|看不清|captcha", meta.get("own", meta["signals"]) or reason, re.I)
                     and not self.tried(obs, "fill", idx, "picture_code")):
                 return dict(action="fill", method=self.method, target_id=idx, field_key="picture_code")
@@ -337,7 +340,7 @@ class LoginLoop:
         if plan["action"] == "click":
             self.verify(handle, meta)
             kind = self.classify(meta)
-            if kind == "password" and self.site.need_picture and "picture_code" not in f.filled:
+            if kind in ("password", "send") and self.site.need_picture and "picture_code" not in f.filled:
                 self.fill_picture(targets)
             if kind != "send":
                 return
@@ -351,6 +354,8 @@ class LoginLoop:
     def fill_picture(self, targets):
         matches = [(h, m) for h, m in targets.values() if controls.field_allowed(m, "picture_code")
                    and re.search("验证|校验|图形|图片|图中|算式|计算|结果|captcha|code", m["signals"], re.I)]
+        if len(matches) > 1:
+            matches = [(h, m) for h, m in matches if re.search("图形|图片|图中|算式|计算|结果|image|pic", m["signals"], re.I)]
         if len(matches) != 1:
             raise Unsafe("请先填写新的图形码")
         handle, meta = matches[0]
@@ -454,10 +459,7 @@ class LoginLoop:
         if self.method == "password":
             self.password_feedback(result)
         else:
-            self.problem = result
-            self.form.code = ""
-            self.form.sms_window.close()
-            self.history.append({"result": "短信登录提示 " + result + "，请尝试其他方式"})
+            login_sms.retry_sms_picture(self, result)
         return False
 
     def feedback(self, acted):

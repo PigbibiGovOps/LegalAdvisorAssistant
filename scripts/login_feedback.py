@@ -281,6 +281,19 @@ def new_picture(form):
     return bool(image) and pixels(image) != last
 
 
+def adapter_verified(site, page, submitted):
+    """Honor an adapter's own logged-in probe when implemented; fall back if unimplemented."""
+    if not submitted:
+        return False
+    probe = getattr(getattr(site, "adapter", None), "_is_logged_in_page", None)
+    if not callable(probe):
+        return False
+    try:
+        return probe(page) is True
+    except NotImplementedError:
+        return False
+
+
 def failure(site):
     ended = site.ended if site.ended in private_trace.LOGIN_ENDS - {"signed"} else "rejected"
     private_trace.login_end(site, ended)

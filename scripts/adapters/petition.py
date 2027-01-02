@@ -214,6 +214,17 @@ class PetitionAdapter(BaseChannelAdapter):
                 except Exception:
                     pass
 
+    @staticmethod
+    def _is_shenzhen_logged_in(page: Any, url: str) -> bool:
+        if "code=" in url or page.locator("text=登录/注册 >> visible=true").count() > 0:
+            return False
+        try:
+            has_auth = bool(page.evaluate("() => Boolean(localStorage.getItem('gzpc_token') && localStorage.getItem('gzpc_userInfo'))"))
+        except Exception:
+            # Treat inaccessible localStorage as unauthenticated on Shenzhen portal.
+            return False
+        return has_auth and page.locator("text=退出登录 >> visible=true").count() > 0
+
     def _is_logged_in_page(self, page: Any) -> bool:
         url = page.url.lower()
         on_sso_or_pwd = (
@@ -229,24 +240,7 @@ class PetitionAdapter(BaseChannelAdapter):
         if on_sso_or_pwd:
             return False
         if "zhxf.sz.gov.cn" in url:
-            try:
-                probe = page.evaluate(
-                    """async () => {
-                        try {
-                            const r = await fetch('/dc/mh/service/portal/user/user/info', {credentials: 'include'});
-                            const j = await r.json();
-                            return String((j && j.code) || '');
-                        } catch (e) {
-                            return 'ERR';
-                        }
-                    }"""
-                )
-                if probe == "000000":
-                    return True
-                if probe:
-                    return False
-            except Exception:
-                return False
+            return self._is_shenzhen_logged_in(page, url)
         if page.locator("text=登录/注册 >> visible=true").count() > 0:
             return False
         has_workspace_marker = (
@@ -504,10 +498,12 @@ class PetitionAdapter(BaseChannelAdapter):
             try:
                 self.sessions.restore_browser(ctx, self.session_key)
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                sz_expired = [False]
+                page.on("response", lambda r: sz_expired.__setitem__(0, True) if "user/user/info" in str(getattr(r, "url", "")) and getattr(r, "status", 0) == 401 else None)
                 resp = self._goto_with_retry(page, self.portal_url)
                 page.wait_for_timeout(2500)
-                if self._is_logged_in_page(page):
-                    self.sessions.save_session_state(self.session_key, ctx, page.url)
+                if not sz_expired[0] and self._is_logged_in_page(page):
+                    self.sessions.persist_authenticated_context(self.session_key, ctx, page)
                     return self.sessions.write_metadata(
                         self.session_key,
                         status="AUTH_OK",

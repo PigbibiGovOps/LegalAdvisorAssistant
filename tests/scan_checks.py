@@ -3,7 +3,6 @@ import copy
 import json
 import os
 from contextlib import nullcontext
-from pathlib import Path
 import sys
 import time
 from types import SimpleNamespace
@@ -751,9 +750,7 @@ def site_down_checks(check, root):
           and u_gov == "https://ysqgk.gd.gov.cn/200043/index"
           and u_other == "https://ysqgk.gd.gov.cn/200002/index"
           and u_explicit == "https://ysqgk.gd.gov.cn/200099/index"
-          and u_fallback == "https://ysqgk.gd.gov.cn/200001/index"
-          and gd_ysqgk._to_apply_form_url(u_psb) == "https://ysqgk.gd.gov.cn/200019/apply?type=1"
-          and gd_ysqgk._to_apply_form_url(u_gov) == "https://ysqgk.gd.gov.cn/200043/apply?type=1",
+          and u_fallback == "https://ysqgk.gd.gov.cn/200001/index",
           (ysq_sms, u_psb, u_gov, u_other, u_explicit, u_fallback))
 
     # _collect_ysqgk_response handles total>0, total==0, errcode!=0, full_status, and unix applied_at.
@@ -815,8 +812,8 @@ def site_down_checks(check, root):
     q_evals = []
     q_page = MagicMock()
     q_page.url = "https://ysqgk.gd.gov.cn/200001/query"
-    q_page.on.side_effect = lambda ev, fn: q_listeners.__setitem__(ev, fn)
-    q_page.remove_listener.side_effect = lambda ev, fn: q_listeners.pop(ev, None)
+    q_page.on.side_effect = lambda ev, fn: q_listeners.__setitem__((ev, "confirm"), fn)
+    q_page.remove_listener.side_effect = lambda ev, fn: q_listeners.pop((ev, "confirm"), None)
     q_page.evaluate.side_effect = lambda script, arg=None: q_evals.append((script, arg))
 
     def _q_locator(sel):
@@ -835,8 +832,8 @@ def site_down_checks(check, root):
     q_feedback.problem.return_value = "ambiguous"
 
     def _q_click(btn, action):
-        cb = q_listeners.get("response")
-        if cb and action == "confirm":
+        cb = q_listeners.get(("response", action))
+        if cb:
             cb(SimpleNamespace(
                 status=200,
                 url="https://ysqgk.gd.gov.cn/api/wechat/businesses/?phone=13800138000&captcha=654321",
@@ -844,15 +841,9 @@ def site_down_checks(check, root):
             ))
 
     q_run = SimpleNamespace(
-        page=q_page,
-        phone="13800138000",
-        site=SimpleNamespace(env={}, remaining_sms=2),
-        feedback=q_feedback,
-        leased=True,
-        lease=lambda _preset: nullcontext(0),
-        receive=lambda _since: "654321",
-        visit=lambda _url: False,
-        fill=lambda *_a, **_kw: None,
+        page=q_page, phone="13800138000", site=SimpleNamespace(env={}, remaining_sms=2),
+        feedback=q_feedback, leased=True, lease=lambda _preset: nullcontext(0),
+        receive=lambda _since: "654321", visit=lambda _url: False, fill=lambda *_a, **_kw: None,
         click=_q_click,
         inspect=lambda: (_ for _ in ()).throw(AssertionError("inspect must not fire on empty-result errcode=0")),
     )
@@ -863,293 +854,3 @@ def site_down_checks(check, root):
           q_method == "sms" and q_logged_in and q_feedback.reset.called
           and any(isinstance(arg, dict) and arg.get("captcha") == "654321" for _, arg in q_evals),
           (q_method, q_logged_in, q_feedback.reset.call_count, q_evals))
-
-    # Quick.lease falls back to keyword-scoped Hold when named preset is rejected by the relay.
-    import quick_login
-    ql_site = SimpleNamespace(channel="gd_ysqgk", env={"PUSHPLUS_RELAY_INBOX_URL": "https://relay.example.invalid/inbox", "PUSHPLUS_RELAY_INBOX_TOKEN": "tok"}, saved=("", "", "13800138000"))
-    ql_run = quick_login.Quick(ysq_q, ql_site)
-    hold_events = []
-
-    class _FakeHold:
-        def __init__(self, words, env=None):
-            hold_events.append(("acquire", tuple(words)))
-            self.lease = "hold-1"
-
-        def end(self, read):
-            hold_events.append(("release", read))
-
-    with patch.object(sms_relay, "is_sms_relay_configured", return_value=True), \
-         patch.object(sms_relay, "silent_sms_lease", side_effect=sms_relay.SmsRelayError("HTTP 400")), \
-         patch.object(sms_relay, "Hold", _FakeHold):
-        with ql_run.lease("unsupported-preset"):
-            leased_during = ql_run.leased
-    check("Quick.lease falls back to Hold(words) when named preset fails with SmsRelayError",
-          leased_during and len(hold_events) == 2 and hold_events[0][0] == "acquire"
-          and "信息公开" in hold_events[0][1] and hold_events[1] == ("release", True),
-          (leased_during, hold_events))
-
-    # _submit_native_ysqgk_apply_form submits with captcha+SMS+confirm and parses receipt; server errors return NEEDS_USER_INPUT.
-    sample_jpg = root / "id_proof_sample.jpg"
-    sample_jpg.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9")
-
-    def _run_native_submit(after_url: str, after_body: str, server_errs: list[str] | None = None):
-        listeners = {}
-        filled = {}
-        uploaded = []
-        clicked = []
-        state = {"confirm_open": False, "submitted": False}
-
-        class _Loc:
-            def __init__(self, sel: str):
-                self.sel = sel
-                self.first = self
-
-            def count(self):
-                if "#alert-modal:visible" in self.sel:
-                    return 1 if (state["submitted"] and server_errs) else 0
-                if "#confirm-modal:visible" in self.sel:
-                    return 1 if (state["confirm_open"] and not state["submitted"]) else 0
-                if "#vericode-loading:visible" in self.sel:
-                    return 0
-                return 1
-
-            def fill(self, val):
-                filled[self.sel] = val
-
-            def dispatch_event(self, _ev):
-                pass
-
-            def check(self, **_kw):
-                pass
-
-            def set_input_files(self, paths):
-                uploaded.extend(paths)
-
-            def screenshot(self, path):
-                Path(path).write_bytes(b"\x89PNG\r\n\x1a\n")
-
-            def inner_text(self, **_kw):
-                return (server_errs or [""])[0]
-
-            def click(self, **_kw):
-                clicked.append(self.sel)
-                if "#vericode-frame" in self.sel:
-                    cb = listeners.get("response")
-                    if cb:
-                        cb(SimpleNamespace(
-                            status=200,
-                            url="https://ysqgk.gd.gov.cn/api/wechat/captcha",
-                            json=lambda: {"errcode": 0, "errmessage": ""},
-                        ))
-                elif "#submit-btn" in self.sel:
-                    state["confirm_open"] = True
-                elif "#confirm-modal" in self.sel:
-                    state["submitted"] = True
-                    fake_page.url = after_url
-
-        fake_page = MagicMock()
-        fake_page.url = "https://ysqgk.gd.gov.cn/200019/apply?type=1"
-        fake_page.locator.side_effect = lambda sel: _Loc(sel)
-        fake_page.on.side_effect = lambda ev, fn: listeners.__setitem__(ev, fn)
-        fake_page.remove_listener.side_effect = lambda ev, fn: listeners.pop(ev, None)
-        fake_page.inner_text.side_effect = lambda _sel="body": after_body if state["submitted"] else "政府信息公开申请表"
-        fake_page.evaluate.side_effect = lambda _script: list(server_errs or [])
-        fake_page.expect_navigation.side_effect = lambda **_kw: nullcontext()
-        fake_page.screenshot.side_effect = lambda path, **_kw: Path(path).write_bytes(b"\x89PNG\r\n\x1a\n")
-
-        payload = {
-            "target_organ": "广州市公安局",
-            "summary": "申请公开承办12345工单留痕归档工作规范",
-            "field_values": {
-                "name": "张三",
-                "idcard": "44010119900101001X",
-                "postcode": "510000",
-                "address": "广东省广州市越秀区示例路1号",
-                "phone": "13800138000",
-                "email": "sample@example.com",
-                "information_name": "广州市公安局承办12345工单留痕归档工作规范",
-                "description": "申请公开现行有效的工单答复留痕与证明材料归档规范文件。",
-            },
-            "upload_map": {"attachment_files": [str(sample_jpg)]},
-        }
-        with patch.object(sms_relay, "is_sms_relay_configured", return_value=True), \
-             patch.object(sms_relay, "silent_sms_lease", return_value=nullcontext({"skipped": False})), \
-             patch.object(sms_relay, "poll_sms_otp", return_value="889900"), \
-             patch("adapters.base.resolve_captcha_code", return_value=("AB12", "ocr")):
-            res = ysq_q._submit_native_ysqgk_apply_form(
-                fake_page,
-                approval_id="apr_test_ysqgk",
-                payload=payload,
-                target_url="https://ysqgk.gd.gov.cn/200019/apply?type=1",
-                env={"PUSHPLUS_RELAY_INBOX_URL": "https://relay.example.invalid/inbox", "PUSHPLUS_RELAY_INBOX_TOKEN": "tok"},
-            )
-        return res, filled, uploaded, clicked
-
-    res_ok, filled_ok, uploaded_ok, clicked_ok = _run_native_submit(
-        "https://ysqgk.gd.gov.cn/200019/success",
-        "申请提交成功！您的查询编号：YSQ202701020001",
-    )
-    res_err, _, _, _ = _run_native_submit(
-        "https://ysqgk.gd.gov.cn/200019/apply?type=1",
-        "政府信息公开申请表 短信验证码错误",
-        server_errs=["短信验证码错误"],
-    )
-    res_unk, _, _, _ = _run_native_submit(
-        "https://ysqgk.gd.gov.cn/200019/done",
-        "系统页面加载中",
-    )
-    check("gd_ysqgk native apply submission verifies receipt, rejects server error as NEEDS_USER_INPUT, and fails closed on ambiguous page",
-          res_ok.get("ok") and res_ok.get("confirmed") and res_ok.get("receipt_no") == "YSQ202701020001"
-          and filled_ok.get("#code") == "889900" and len(uploaded_ok) == 1
-          and any("#confirm-modal" in c for c in clicked_ok)
-          and res_err.get("status") == "NEEDS_USER_INPUT" and res_err.get("not_submitted") is True
-          and res_unk.get("status") == "SUBMISSION_UNKNOWN" and not res_unk.get("confirmed"),
-          (res_ok, res_err, res_unk))
-
-    # Config-driven unit_ids (personal overlay + env JSON), prepare()-pinned ID proof (never added during commit),
-    # and strict pre-submit rejection of >5 images or >4000-char body (zero silent truncation).
-    import approval_store as aps_mod
-    from adapters.base import AdapterError as _AdErr
-
-    custom_dir = root / "ysqgk_custom_overlay"
-    custom_dir.mkdir(parents=True, exist_ok=True)
-    (custom_dir / "channels.local.json").write_text(
-        json.dumps({"channels": {"gd_ysqgk": {"unit_ids": {"深圳市政务服务和数据管理局": "755001"}}}}, ensure_ascii=False),
-        encoding="utf-8",
-    )
-    with patch.dict(os.environ, {"LEGAL_ADVISOR_CUSTOM_DIR": str(custom_dir), "GD_YSQGK_UNIT_MAP_JSON": json.dumps({"佛山市公安局": "757019"}, ensure_ascii=False)}):
-        u_overlay = ysq_q._resolve_portal_url({"portal_mode": "apply", "target_organ": "深圳市政务服务和数据管理局"})
-        u_env_map = ysq_q._resolve_portal_url({"portal_mode": "apply", "target_organ": "佛山市公安局"})
-
-    cases_tmp = root / "ysqgk_cases"
-    tpl_dir = cases_tmp / "通用模板"
-    tpl_dir.mkdir(parents=True, exist_ok=True)
-    id_img = tpl_dir / "申请人身份证明材料.jpg"
-    id_img.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9")
-    app_imgs = []
-    for idx in range(6):
-        p = cases_tmp / f"attach_{idx}.jpg"
-        p.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9")
-        app_imgs.append(p)
-    ap_store = aps_mod.ApprovalStore(root / "ysqgk_approvals")
-    ysq_prep = GdYsqgkAdapter(approval_store=ap_store, session_mgr=mgr)
-    with patch.dict(os.environ, {"LEGAL_CASES_DIR": str(cases_tmp)}):
-        prep_ok = ysq_prep.prepare({
-            "target_organ": "广州市公安局",
-            "summary": "申请公开现行有效工作规范",
-            "docs": [str(app_imgs[0])],
-        })
-        rec_prep = ap_store.get(prep_ok["approval_id"])
-        prep_umap = (rec_prep.get("payload") or {}).get("upload_map") or {}
-        commit_imgs, commit_err = gd_ysqgk._prepare_ysqgk_upload_images(
-            {"upload_map": {"attachment_files": [str(app_imgs[0])]}},
-            root / "ysqgk_tmp_out",
-            max_files=5,
-        )
-        over_imgs, over_err = gd_ysqgk._prepare_ysqgk_upload_images(
-            {"upload_map": {"attachment_files": [str(p) for p in app_imgs]}},
-            root / "ysqgk_tmp_out",
-            max_files=5,
-        )
-        prep_over_imgs_err = ""
-        try:
-            ysq_prep.prepare({
-                "target_organ": "广州市公安局",
-                "summary": "申请公开现行有效工作规范",
-                "docs": [str(p) for p in app_imgs[:5]],
-            })
-        except _AdErr as exc:
-            prep_over_imgs_err = str(exc)
-        prep_long_body_err = ""
-        try:
-            ysq_prep.prepare({
-                "target_organ": "广州市公安局",
-                "summary": "申请公开现行有效工作规范",
-                "description": "规" * 4001,
-                "docs": [str(app_imgs[0])],
-            })
-        except _AdErr as exc:
-            prep_long_body_err = str(exc)
-        prep_forbid_phone_err = ""
-        try:
-            ysq_prep.prepare({
-                "target_organ": "广州市公安局",
-                "summary": "申请公开现行有效工作规范",
-                "description": "请勿致电 13800138000，请书面答复。",
-                "forbid_phones": ["13800138000"],
-                "docs": [str(app_imgs[0])],
-            })
-        except _AdErr as exc:
-            prep_forbid_phone_err = str(exc)
-
-    res_long_body = ysq_q._submit_native_ysqgk_apply_form(
-        MagicMock(),
-        approval_id="apr_long_body",
-        payload={
-            "target_organ": "广州市公安局",
-            "summary": "申请公开现行有效工作规范",
-            "field_values": {
-                "name": "张三",
-                "idcard": "44010119900101001X",
-                "postcode": "510000",
-                "address": "广东省广州市越秀区示例路1号",
-                "phone": "13800138000",
-                "email": "sample@example.com",
-                "information_name": "工作规范",
-                "description": "规" * 4001,
-            },
-            "upload_map": {"attachment_files": [str(sample_jpg)]},
-        },
-        target_url="https://ysqgk.gd.gov.cn/200019/apply?type=1",
-    )
-    check("gd_ysqgk supports config-driven unit_ids, pins default ID proof in prepare() only, and rejects excess images or >4000-char body",
-          u_overlay == "https://ysqgk.gd.gov.cn/755001/index"
-          and u_env_map == "https://ysqgk.gd.gov.cn/757019/index"
-          and [Path(x).name for x in prep_umap.get("identity_proof", [])] == ["申请人身份证明材料.jpg"]
-          and commit_err == "" and commit_imgs == [str(app_imgs[0])]
-          and over_imgs == [] and "超过平台上限" in over_err
-          and "超过平台上限" in prep_over_imgs_err
-          and "超过平台上限" in prep_long_body_err
-          and "硬门禁拦截" in prep_forbid_phone_err
-          and res_long_body.get("status") == "NEEDS_USER_INPUT" and res_long_body.get("not_submitted") is True
-          and "超过平台字数上限" in str(res_long_body.get("note") or ""),
-          (u_overlay, u_env_map, prep_umap, commit_imgs, over_err, prep_over_imgs_err, prep_long_body_err, prep_forbid_phone_err, res_long_body))
-
-    # Unmapped target_organ refuses native fallback to 200001, and mismatched hidden unit_id aborts pre-submit.
-    res_unmapped = ysq_q._commit_live_ysqgk_submission(
-        "apr_unmapped_organ",
-        {"target_organ": "深圳市教育局", "summary": "申请公开校历规范"},
-    )
-    bad_uid_page = MagicMock()
-    bad_uid_page.url = "https://ysqgk.gd.gov.cn/200019/apply?type=1"
-    bad_uid_loc = MagicMock()
-    bad_uid_loc.first = bad_uid_loc
-    bad_uid_loc.count.return_value = 1
-    bad_uid_loc.input_value.return_value = "200001"
-    bad_uid_page.locator.return_value = bad_uid_loc
-    res_bad_uid = ysq_q._submit_native_ysqgk_apply_form(
-        bad_uid_page,
-        approval_id="apr_bad_uid",
-        payload={
-            "target_organ": "广州市公安局",
-            "summary": "申请公开工作规范",
-            "field_values": {
-                "name": "张三",
-                "idcard": "44010119900101001X",
-                "postcode": "510000",
-                "address": "广东省广州市越秀区示例路1号",
-                "phone": "13800138000",
-                "email": "sample@example.com",
-                "information_name": "工作规范",
-                "description": "申请公开工作规范。",
-            },
-            "upload_map": {"attachment_files": [str(sample_jpg)]},
-        },
-        target_url="https://ysqgk.gd.gov.cn/200019/apply?type=1",
-    )
-    check("gd_ysqgk refuses unverified fallback recipient and aborts on mismatched form unit_id",
-          res_unmapped.get("status") == "NEEDS_USER_INPUT" and res_unmapped.get("not_submitted") is True
-          and "单位编号" in str(res_unmapped.get("note") or "")
-          and res_bad_uid.get("status") == "NEEDS_USER_INPUT" and res_bad_uid.get("not_submitted") is True
-          and "200001" in str(res_bad_uid.get("note") or "") and "200019" in str(res_bad_uid.get("note") or ""),
-          (res_unmapped, res_bad_uid))

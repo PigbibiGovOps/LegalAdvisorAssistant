@@ -297,6 +297,43 @@ def reasons(root, check):
               and "网站还没有确认登录成功" not in case.notes[0] and key not in case.notes[0])
 
 
+def sms_captcha_and_verified(root, check):
+    case = Scripted("picture")
+    f = case.form
+    f.site.password_attempted = True
+    f.user = f.pwd = ""
+    f.phone = "13800138000"
+    f.pictures[(f.value, "sms")] = 2
+    obs, _ = login_loop.vision.view(f)
+    _, keys_exhausted = case.loop.available(obs)
+    check("Exhausted picture_code budget is omitted from SMS available keys", "picture_code" not in keys_exhausted)
+
+    f.pictures.clear()
+    f.filled.add("phone")
+    f.filled.add("picture_code")
+    f.picture_field = case.node(2, "picture_code")
+    case.loop.method = "sms"
+    login_sms.retry_sms_picture(case.loop, "wrong")
+    check(
+        "SMS pre-OTP wrong graphic captcha discards picture_code and requests refresh without stopping",
+        "picture_code" not in f.filled and f.site.need_picture is True and case.loop.problem == "",
+        (f.filled, f.site.need_picture, case.loop.problem),
+    )
+
+    f.site.adapter = type("_Ad", (), {"_is_logged_in_page": lambda self, p: True})()
+    f.submitted = True
+    f.success = lambda *a, **k: False
+    check("Form.verified honors built-in adapter._is_logged_in_page on same-origin second_factor page",
+          f.verified("second_factor") is True)
+
+    def _unimplemented(self, p):
+        raise NotImplementedError
+    f.site.adapter = type("_StubAd", (), {"_is_logged_in_page": _unimplemented})()
+    f.success = lambda *a, **k: True
+    check("Form.verified falls back to generic verification when adapter probe raises NotImplementedError",
+          f.verified("home_unclear") is True)
+
+
 def run(root, check):
     diagnostics(root, check)
     retry(root, check)
@@ -306,6 +343,7 @@ def run(root, check):
     handover(root, check)
     failures(root, check)
     reasons(root, check)
+    sms_captcha_and_verified(root, check)
 
 
 def browser_checks(browser, root, check):

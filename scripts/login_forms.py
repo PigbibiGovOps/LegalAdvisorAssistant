@@ -391,6 +391,9 @@ class Form:
     def verified(self, kind):
         if self.confirmed:
             return True
+        if (origin(self.page.url) == origin(self.site.requested_url)
+                and login_feedback.adapter_verified(self.site, self.page, bool(self.submitted or self.submission))):
+            return True
         if kind in login_feedback.CHALLENGE_KINDS or kind == "loading":
             return self.success(self.page)
         if not self.submitted and self.success(self.page):
@@ -487,7 +490,8 @@ class Form:
             return login_sms.wait(reply, since, words, self.env, self.label, self.send, self.site.timeout)
         if words and sms_relay.is_sms_relay_configured(self.env, autonomous=True):
             return sms_relay.poll_sms_otp(self.site.account, since_ms=since, keywords=words,
-                                          env=self.env, extract=sms_relay.unique_login_code)
+                                          timeout_seconds=min(self.site.timeout, 58), env=self.env,
+                                          extract=sms_relay.unique_login_code)
         return None
 
     def sms_once(self, phone):
@@ -524,9 +528,7 @@ class Form:
         result = self.submit(field)
         if result in {"wrong", "frequent", "register"}:
             self.label = self.safe_label()
-        self.steps = []
-        self.method = ""
-        self.code = ""
+        self.steps, self.method, self.code = [], "", ""
         return result
 
     def sms(self):
@@ -544,11 +546,11 @@ class Form:
             if phone is None:
                 return ""
             result = self.sms_once(phone)
-            if result not in {"frequent", "wrong"}:
+            if result not in {"frequent", "wrong"} or attempt:
                 return result
-            if not attempt:
-                self.page.wait_for_timeout(1200)
-        return result
+            self.filled.discard("picture_code")
+            self.feedback.reset()
+            self.page.wait_for_timeout(1200)
 
     def qr(self):
         import session_manager

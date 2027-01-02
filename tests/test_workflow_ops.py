@@ -5763,22 +5763,20 @@ def _run_tests_body(tmp: Path, check) -> None:
                 return self._n
 
         class _FakeSzPage75:
-            def __init__(self, api_code: str):
+            def __init__(self, has_auth: bool):
                 self.url = "https://zhxf.sz.gov.cn/dc/mh/#/main"
-                self._code = api_code
+                self._has_auth = has_auth
             def locator(self, sel: str):
-                if "退出登录" in sel:
-                    return _FakeLoc75(1)
-                return _FakeLoc75(0)
+                return _FakeLoc75(1 if "退出登录" in sel else 0)
             def evaluate(self, _script: str):
-                return self._code
+                return self._has_auth
 
         pet_ad75 = _PetAd75(region="shenzhen")
-        sz_expired75 = pet_ad75._is_logged_in_page(_FakeSzPage75("900000"))
-        sz_valid75 = pet_ad75._is_logged_in_page(_FakeSzPage75("000000"))
+        sz_expired75 = pet_ad75._is_logged_in_page(_FakeSzPage75(False))
+        sz_valid75 = pet_ad75._is_logged_in_page(_FakeSzPage75(True))
 
         check(
-            "OPS-75 规则与鉴权对齐：附件救济套话不误拦二级跟进、主文书一档词严拦、晚间规划支持案卷核验邮箱、未知发送不误吞来信、深圳信访校验900000失效码",
+            "OPS-75 规则与鉴权对齐：附件救济套话不误拦二级跟进、主文书一档词严拦、晚间规划支持案卷核验邮箱、未知发送不误吞来信、深圳信访校验本地令牌态",
             ok_att75 is True
             and bad_doc75 is False
             and "一档核心" in why_doc75
