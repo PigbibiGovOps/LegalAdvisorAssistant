@@ -41,6 +41,7 @@ import takeover_jobs as phone
 import chat_login
 from broker_notice import agent_artifacts, resolve_and_notify
 from submission_evidence import checked_execution
+import submission_audit
 from approval_delivery import deliver_previews
 from approval_files import execution_payload, file_scope, prepare_payload
 from approval_web_payload import approved_web_plan, goal_fields
@@ -77,14 +78,14 @@ def _handle_auto_sent_notification(
     notify_state_path: Path | None = None,
     send_text_fn: Any = None,
 ) -> dict[str, Any]:
-    """Only failures or unverified submissions require attention."""
+    """Only failures, unverified submissions, or post-submit review mismatches require attention."""
     res.update(recorded_weekly_digest=False, notified_telegram=False)
-    if res.get("ok") and res.get("status") != "SUBMISSION_UNKNOWN":
+    alert_msg = submission_audit.auto_sent_alert_text(res, payload)
+    if submission_audit.review_mismatch_summary(res):
+        res["review_alert"] = True
+    if not alert_msg:
         return res
     if notify_telegram:
-        target = str(payload.get("target_organ") or res.get("target_label") or "对方")
-        subject = str(payload.get("subject") or res.get("summary") or "这份材料")
-        alert_msg = f"给{target}的《{subject}》还没确认送达，能帮我核对一下吗？"
         if send_text_fn is not None:
             send_text_fn(alert_msg)
             res["notified_telegram"] = True
@@ -208,14 +209,8 @@ def _record_completion_and_close_deadlines(store: "aps.ApprovalStore", approval_
                     break
         if not case_id:
             return
-        receipt = result.get("receipt") if isinstance(result.get("receipt"), dict) else {}
-        receipt_no = _clean_receipt_label(
-            receipt.get("receipt_no")
-            or receipt.get("query_code")
-            or receipt.get("case_no")
-            or result.get("completed_by")
-            or ""
-        )
+        raw_receipt_no, review_suffix = submission_audit.event_review_details(rec, result)
+        receipt_no = _clean_receipt_label(raw_receipt_no)
         keywords = [str(k).strip() for k in (payload.get("deadline_keywords") or []) if str(k).strip()]
         for probe_kw in ("上诉", "复议", "起诉", "举证", "答辩", "补正", "缴费", "异议", "再审"):
             if probe_kw in summary and probe_kw not in keywords:
@@ -223,11 +218,7 @@ def _record_completion_and_close_deadlines(store: "aps.ApprovalStore", approval_
         if not keywords and summary:
             keywords = [summary[:12]]
         note_txt = f"已提交（回执：{receipt_no or '见台账'}）"
-        closed = state.close_deadlines_matching(
-            case_id,
-            keywords,
-            note=note_txt,
-        )
+        closed = state.close_deadlines_matching(case_id, keywords, note=note_txt)
         # Complete matching open next_actions on the case
         try:
             cdata = state.get(case_id)
@@ -256,7 +247,7 @@ def _record_completion_and_close_deadlines(store: "aps.ApprovalStore", approval_
             case_id,
             event_type="submission_completed",
             summary=(
-                f"提交完成：{receipt_no or '已取得回执'}"
+                f"提交完成：{receipt_no or '已取得回执'}{review_suffix}"
                 + (f"；自动关闭期限：{'、'.join(closed)}" if closed else "")
             )[:500],
             source="advisor_ops",
@@ -430,6 +421,37 @@ def session_parser(sub):
         parser.add_argument("--region", default="")
         parser.add_argument("--level", default="")
 
+def _run_store_cmd(args: argparse.Namespace, store: aps.ApprovalStore) -> int | None:
+    if args.cmd == "cancel":
+        rec = store.cancel(args.approval_id, reason=args.reason)
+        print(json.dumps({"ok": True, "approval_id": rec["approval_id"], "status": rec["status"]}, ensure_ascii=False))
+        return 0
+    if args.cmd == "resolve-unknown":
+        rec = resolve_and_notify(store, args)
+        print(json.dumps({"ok": True, "approval_id": rec["approval_id"], "status": rec["status"]}, ensure_ascii=False))
+        return 0
+    if args.cmd == "list-approvals":
+        recs = store.list_records(status=args.status or None, limit=(args.limit if args.limit > 0 else None))
+        slim = [
+            {"approval_id": r["approval_id"], "batch_id": str(r.get("batch_id") or ""),
+             "channel": r["channel"], "target_label": r["target_label"],
+             "summary": r["summary"], "status": r["status"]}
+            for r in recs
+        ]
+        print(json.dumps(_model_view(slim, store.list_records(status="PENDING")), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "verify-submission":
+        res = submission_audit.run_verify_submission(store, args)
+        print_result(res)
+        return 0 if res.get("ok") else 2
+    if args.cmd == "check-inbox":
+        print_result(ca.WoMailAdapter(approval_store=store).check_inbox_updates(
+            lookback_count=max(1, min(50, int(args.limit))), include_sent=bool(args.include_sent),
+        ))
+        return 0
+    return None
+
+
 @file_scope
 def main() -> int:
     maybe_delegate("advisor_ops")
@@ -590,6 +612,7 @@ def main() -> int:
     p_ls = sub.add_parser("list-approvals", help="List approval records")
     p_ls.add_argument("--status", default="")
     p_ls.add_argument("--limit", type=int, default=0)
+    submission_audit.add_verify_parser(sub)
 
     p_ci = sub.add_parser("check-inbox", help="Read-only WoMail IMAP scan for bounces, official replies, and optional Sent verification")
     p_ci.add_argument("--limit", type=int, default=15, help="Max recent messages to inspect")
@@ -888,6 +911,7 @@ def main() -> int:
                 raise
             res = checked_execution(rec, res, spec)
             if res.get("ok"):
+                submission_audit.attach_post_submit_review(rec, res)
                 store.mark_submitted(args.approval_id, res)
                 _record_completion_and_close_deadlines(store, args.approval_id, res)
             elif res.get("status") == "NEEDS_USER_INPUT":
@@ -1065,6 +1089,7 @@ def main() -> int:
             if approval_id:
                 res = checked_execution(rec, res)
                 if res.get("ok") and res.get("confirmed"):
+                    submission_audit.attach_post_submit_review(rec, res)
                     store.mark_submitted(approval_id, res)
                     _record_completion_and_close_deadlines(store, approval_id, res)
                 elif res.get("status") == "NEEDS_USER_INPUT" and bool(res.get("not_submitted")):
@@ -1230,39 +1255,8 @@ def main() -> int:
             print_result(res)
             return 0 if res.get("ok") else 1
 
-        if args.cmd == "cancel":
-            rec = store.cancel(args.approval_id, reason=args.reason)
-            print(json.dumps({"ok": True, "approval_id": rec["approval_id"], "status": rec["status"]}, ensure_ascii=False))
-            return 0
-
-        if args.cmd == "resolve-unknown":
-            rec = resolve_and_notify(store, args)
-            print(json.dumps({"ok": True, "approval_id": rec["approval_id"], "status": rec["status"]}, ensure_ascii=False))
-            return 0
-
-        if args.cmd == "list-approvals":
-            recs = store.list_records(status=args.status or None, limit=(args.limit if args.limit > 0 else None))
-            slim = [
-                {
-                    "approval_id": r["approval_id"],
-                    "batch_id": str(r.get("batch_id") or ""),
-                    "channel": r["channel"],
-                    "target_label": r["target_label"],
-                    "summary": r["summary"],
-                    "status": r["status"],
-                }
-                for r in recs
-            ]
-            print(json.dumps(_model_view(slim, store.list_records(status="PENDING")), ensure_ascii=False, indent=2))
-            return 0
-
-        if args.cmd == "check-inbox":
-            res = ca.WoMailAdapter(approval_store=store).check_inbox_updates(
-                lookback_count=max(1, min(50, int(args.limit))),
-                include_sent=bool(args.include_sent),
-            )
-            print_result(res)
-            return 0
+        if (store_rc := _run_store_cmd(args, store)) is not None:
+            return store_rc
 
         if args.cmd == "portal-read":
             validate_public_portal_url(args.url)

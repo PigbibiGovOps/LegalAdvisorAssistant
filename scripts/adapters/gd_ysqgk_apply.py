@@ -14,6 +14,8 @@ from typing import Any
 import login_feedback
 import session_manager as sm
 from submission_evidence import submission_text_evidence
+import submission_audit
+import submission_review
 
 from .base import AdapterError
 from .gd_ysqgk_auth import capture_captcha_api_response, dismiss_alert_modal
@@ -380,6 +382,9 @@ def _capture_receipt_and_parse(
     approval_id: str,
     target_url: str,
     before_body: str,
+    payload: Mapping[str, Any] | None = None,
+    pre_review: dict[str, Any] | None = None,
+    env: Mapping[str, str] = os.environ,
 ) -> dict[str, Any]:
     from submission_evidence import checked_execution
 
@@ -417,6 +422,9 @@ def _capture_receipt_and_parse(
             "screenshot": shot_str,
             "detail": evidence or code,
         }
+        if pre_review is not None:
+            res["pre_submit_review"] = pre_review
+        submission_audit.attach_post_submit_review({"channel": adapter.channel_id, "payload": payload or {}}, res, page_text=after_body, env=env)
         return checked_execution({"channel": adapter.channel_id}, res)
     return {
         "ok": False,
@@ -455,6 +463,9 @@ def submit_native_ysqgk_apply_form(
             return err
         if err := verify_apply_sms_code(adapter, page, env=env):
             return err
+        pre_review = submission_review.verify_ysqgk_dom_before_submit(page, payload, form, target_url, env=env)
+        if not pre_review["passed"]:
+            return _needs_input("提交前页面复核未通过（确认尚未提交）：" + "；".join(pre_review["mismatches"]), pre_submit_review=pre_review)
         try:
             before_body = page.inner_text("body")
         except Exception:
@@ -464,11 +475,8 @@ def submit_native_ysqgk_apply_form(
             return err
         trigger_final_submit(page)
         return _capture_receipt_and_parse(
-            adapter,
-            page,
-            approval_id=approval_id,
-            target_url=target_url,
-            before_body=before_body,
+            adapter, page, approval_id=approval_id, target_url=target_url,
+            before_body=before_body, payload=payload, pre_review=pre_review, env=env,
         )
 
 
@@ -536,6 +544,9 @@ def commit_live_ysqgk_submission(
 ) -> dict[str, Any]:
     """Execute live government information disclosure submission (native apply?type=1 with WebAgent fallback)."""
     organ = str(payload.get("target_organ") or payload.get("organ") or "").strip()
+    target_review = submission_review.review_pre_submit_target(adapter.channel_id, payload, env=env)
+    if not target_review["passed"]:
+        return _needs_input("提交前目标复核未通过（确认尚未提交）：" + "；".join(target_review["mismatches"]), pre_submit_review=target_review)
     resolved_entry, recipient_verified, _ = adapter._resolve_apply_target(payload)
     if not recipient_verified:
         return _needs_input(

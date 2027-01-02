@@ -32,9 +32,9 @@
 
 ## 四、汇报节律
 
-- **立即通知**：法定期限 ≤ 3 天、已逾期或出现新法定期限；收到需要决策的官方实质答复或裁判文书；提交失败或回执不明（`SUBMISSION_UNKNOWN`）；涉及资金、账号安全或隐私风险。
+- **立即通知**：法定期限 ≤ 3 天、已逾期或出现新法定期限；收到需要决策的官方实质答复或裁判文书；提交失败、回执不明（`SUBMISSION_UNKNOWN`）或提交后复核发现单位/回执异常；涉及资金、账号安全或隐私风险。
 - **定时巡检（可选）**：仅在有待处理红线或实质官方回执时推送，无新事项保持静音；周报默认关闭（`WEEKLY_REPORT_ENABLED` 默认关闭）。
 
 ## 五、与硬门禁的关系
 
-本规范不削弱 `ApprovalStore`、`gate_check.py`、随机 4 位数字确认和提交前预览。代码层硬门禁始终作为兜底边界，任何失败均 fail closed。
+本规范不削弱 `ApprovalStore`、`gate_check.py`、随机 4 位数字确认、提交前目标/页面回读复核（`submission_review.py`）和提交后回执核验（`submission_audit.py` / `advisor_ops.py verify-submission`）。代码层硬门禁始终作为兜底边界，任何失败均 fail closed 或立即告警。

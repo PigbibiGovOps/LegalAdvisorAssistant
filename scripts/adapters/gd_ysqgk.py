@@ -10,6 +10,7 @@ from typing import Any
 
 from approval_files import execution_record, file_scope, prepared_files
 from submission_evidence import adapter_receipt
+import submission_audit
 import approval_store as aps
 import channel_login
 import legal_deadlines as ld
@@ -499,12 +500,8 @@ class GdYsqgkAdapter(BaseChannelAdapter):
                 ctx.close()
 
         return {
-            "ok": True,
-            "status": "AUTH_OK",
-            "channel": self.channel_id,
-            "fetched_at": int(time.time()),
-            "count": len(apps),
-            "applications": apps,
+            "ok": True, "status": "AUTH_OK", "channel": self.channel_id,
+            "fetched_at": int(time.time()), "count": len(apps), "applications": apps,
         }
 
     @staticmethod
@@ -653,10 +650,10 @@ class GdYsqgkAdapter(BaseChannelAdapter):
         if not adapter_receipt(receipt, submit_fn):
             self.approvals.mark_unknown(approval_id, f"未检测到明确受理编号回执：{receipt}")
             return {"ok": False, "status": "SUBMISSION_UNKNOWN", "approval_id": approval_id}
+        submission_audit.attach_post_submit_review(rec, receipt)
         self.approvals.mark_submitted(approval_id, receipt)
         try:
             append_receipt_to_ledger(rec, receipt)
         except Exception:
-            # Ledger append is non-fatal once receipt is persisted in ApprovalStore.
-            pass
+            pass  # Ledger append is non-fatal once receipt is persisted in ApprovalStore.
         return {"ok": True, "status": "SUBMITTED", "approval_id": approval_id, "receipt": receipt}

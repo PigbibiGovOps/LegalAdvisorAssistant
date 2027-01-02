@@ -42,7 +42,7 @@
   - 通用浏览器与视觉代理：Playwright MCP 21 安全工具、`plan-web-form`、`web-agent` 与 `prepare-web --channel web_portal` 出确认卡；禁绕过闸门点提交/支付/删除；
   - 使用者反馈某事项已办完/不用管时，同步关闭期限、更新台账并运行 `deadline_watch.py --dismiss`。
 - **🟡 黄灯（硬锁死：`gate_check` + `ApprovalStore` + 随机 4 位数字确认）**：
-  - 所有正式对外提交（`womail`、`court_online`、`petition`、`12315`、`gd_ysqgk`、`gdla_bar`、`hotline12345`、`web_portal`）默认一律经随机 4 位数字确认码放行；同批用同一 `--batch-id` 合并呈报，新增项另发新码；成员变动时剩余项换码重呈；新主张、撤诉/和解/上诉/复议、涉钱或隐私披露必请示；
+  - 所有正式对外提交（`womail`、`court_online`、`petition`、`12315`、`gd_ysqgk`、`gdla_bar`、`hotline12345`、`web_portal`）默认一律经随机 4 位数字确认码放行，并强制执行提交前（目标机关/单位编号/同批防串/正文抬头与实况页面回读）与提交后（回执前缀/机关与已发送记录，`verify-submission`）双复核，异常必告警；同批用同一 `--batch-id` 合并呈报，新增项另发新码；成员变动时剩余项换码重呈；新主张、撤诉/和解/上诉/复议、涉钱或隐私披露必请示；
   - **可选二级例行自动跟进（`config/autonomy.example.json`）**：**开源版默认关闭（`enabled: false`，`max_per_day: 0`）**。仅当自托管使用者在本机 `~/.config/legal-advisor/autonomy.json` 中显式开启并限定允许渠道与日上限时生效，且**一级核心事项**（立案/起诉/答辩/上诉/再审/保全/执行、首次新发投诉举报信访、复议、12309 检察监督、信访复查复核、律协投诉、撤诉撤回和解及涉钱）始终代码硬锁死，必须经 4 位数字确认码放行。
 - **🔴 红灯（绝对禁止）**：
   - 绕过 `ApprovalStore` 对外提交；通用浏览器裸点签收或签收后不归档算期；删除 `0444` 原始证据或云盘原件；自动处理人脸核验；自动注册未知账号；明文存储/泄露隐私、密码、短信码或云资源标识；运行时私改 `~/legal-advisor/scripts/`。

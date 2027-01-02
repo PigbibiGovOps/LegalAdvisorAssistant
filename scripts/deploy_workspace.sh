@@ -162,6 +162,8 @@ scripts=(
   petition_receipts.py \
   submission_content.py \
   submission_evidence.py \
+  submission_audit.py \
+  submission_review.py \
   web_agent_images.py \
   web_agent_submission.py \
   web_agent_submit_policy.py \

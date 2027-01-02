@@ -189,6 +189,8 @@ class ApprovalStore(ApprovalUnits):
         now = time.time()
         with file_lock(self.store_dir / "units"):
             records = self.list_records()
+            import submission_review
+            submission_review.assert_pre_submit_target(channel, payload, prior_records=records)
             excluded = reconciliation.prior_codes(records, payload) if channel == reconciliation.CHANNEL else ()
             approval_id, unit, confirm_code = self._new_unit(clean_batch_id, records, excluded)
             record: dict[str, Any] = {
