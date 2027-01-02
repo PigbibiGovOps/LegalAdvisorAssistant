@@ -88,6 +88,24 @@ def match(r, item):
     return r.get("source") != "bot" and same_plan(r, item)
 
 
+def _promote_bot_record(bot_saved, *, silent):
+    updates = dict(source="owner", pending_notices=[], announced_revision=bot_saved["revision"])
+    if silent:
+        updates["silent"] = True
+    bot_saved.update(updates)
+
+
+def _accept_existing_recurring(data, saved, *, allow_existing_recurring):
+    if not (allow_existing_recurring and saved.get("status") == "active" and saved.get("every_days", 0) > 0):
+        return False
+    live = store.find(data, saved["number"])
+    if live.get("source") == "bot":
+        _promote_bot_record(live, silent=True)
+    elif not live.get("silent"):
+        live["silent"] = True
+    return True
+
+
 def persist(plans, fresh, authorized, *, allow_existing_recurring=False):
     if not isinstance(plans, list):
         return False
@@ -107,15 +125,14 @@ def persist(plans, fresh, authorized, *, allow_existing_recurring=False):
                                   if r.get("source") == "bot" and same_plan(store.find(data, r["number"]), item)), None)
                 if bot_saved is not None:
                     # Promote the turn's own bot follow-up in place instead of creating a duplicate.
-                    bot_saved.update(source="owner", pending_notices=[], announced_revision=bot_saved["revision"])
+                    _promote_bot_record(bot_saved, silent=allow_existing_recurring)
                     continue
                 if item["kind"] == "work":
                     item["next"] = "按约定查看或准备，把结果告诉本人。不向外提交、发送或付款。"
+                item["silent"] = bool(allow_existing_recurring)
                 saved = store.add(data, now=now, **item)
                 if saved.get("existing"):
-                    if allow_existing_recurring and saved.get("status") == "active" and saved.get("every_days", 0) > 0:
-                        if saved.get("source") == "bot":
-                            saved.update(source="owner", pending_notices=[], announced_revision=saved["revision"])
+                    if _accept_existing_recurring(data, saved, allow_existing_recurring=allow_existing_recurring):
                         continue
                     raise ValueError("Unconfirmed schedule")
                 if not match(saved, item):

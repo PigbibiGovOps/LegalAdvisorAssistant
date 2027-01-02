@@ -34,7 +34,12 @@ _SUBJECTS = {
 
 
 def _muted(channel):
-    return channel in _CHANNEL_INFO and os.environ.get(_CHANNEL_INFO[channel][2], "").strip().lower() == "silent"
+    if channel not in _CHANNEL_INFO:
+        return False
+    mode = os.environ.get(_CHANNEL_INFO[channel][2], "").strip().lower()
+    if not mode:
+        mode = os.environ.get("WATCH_AUTH_REMIND_MODE", "").strip().lower()
+    return mode == "silent"
 
 
 def _sentence(channel, subject, auth):

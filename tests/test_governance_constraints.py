@@ -18,6 +18,15 @@ from browser_guard_checks import check_deployed_guard
 from audit_p0_regression_checks import run as check_audit_p0
 from audit_p1_regression_checks import run as check_audit_p1
 from audit_p2_regression_checks import run as check_audit_p2
+from ux_guardrail_checks import run as check_ux_guardrails
+
+
+def _run_audit_suites(check) -> None:
+    check_sandbox(check)
+    check_audit_p0(check)
+    check_audit_p1(check)
+    check_audit_p2(check)
+    check_ux_guardrails(check)
 
 
 
@@ -72,10 +81,7 @@ def run_tests() -> None:
         )
 
     check_deployed_guard(ROOT, check)
-    check_sandbox(check)
-    check_audit_p0(check)
-    check_audit_p1(check)
-    check_audit_p2(check)
+    _run_audit_suites(check)
     sec = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
     check(
         "GOV-3 安全策略写明四位码确认和同用户隔离限制",

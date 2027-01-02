@@ -258,5 +258,19 @@ def receipts(case, seen, today):
             seen[token] = True
             cash = f"{Decimal(amount):,} 元" if amount else "款项"
             condition = "如果双方都没有上诉，" if item["conditional"] else ""
-            yield dict(tag="法院文书", summary=f"{condition}对方应付的{cash}昨天应该到账了，请核对一下。"
-                       "如果没收到，有生效执行依据时可以向法院申请强制执行，申请期限通常为两年。")
+            base = (
+                f"{condition}对方应付的{cash}昨天应该到账了，请核对一下。"
+                "如果没收到，有生效执行依据时可以向法院申请强制执行，申请期限通常为两年。"
+            )
+            summary = base
+            try:
+                import quiet_messages as quiet
+                title = quiet.phrase(case.get("title"), "")
+                if title and len(title) <= 28:
+                    named = f"「{title}」中，{base}"
+                    if quiet.valid(named):
+                        summary = named
+            except (ImportError, ValueError, TypeError):
+                # Title prefix is best-effort enrichment; fall back to the verified base notice.
+                pass
+            yield dict(tag="法院文书", summary=summary)

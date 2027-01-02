@@ -18,11 +18,13 @@ def parser():
     add = sub.add_parser("add")
     add.add_argument("--kind", required=True, choices=("remind", "work"))
     add.add_argument("--source", choices=("owner", "bot"), default="owner")
+    add.add_argument("--silent", action="store_true", default=None)
     add.add_argument("--goal", required=True)
     add.add_argument("--case-id")
     sub.add_parser("list").add_argument("--all", action="store_true")
     update = sub.add_parser("update")
     update.add_argument("--note")
+    update.add_argument("--silent", action="store_true", default=None)
     for cmd in (add, update):
         cmd.add_argument("--at", required=cmd is add)
         cmd.add_argument("--next")
@@ -40,9 +42,12 @@ def parser():
 
 
 def view(r):
-    return {"source": r.get("source", "owner"), **{k: r[k] for k in ("number", "kind", "goal", "next_step", "status", "every_days",
+    out = {"source": r.get("source", "owner"), **{k: r[k] for k in ("number", "kind", "goal", "next_step", "status", "every_days",
                                   "case_id", "question", "result", "notes")},
-            "next_at": store.local_time(r["next_at"]), "until": store.local_time(r["until"])}
+           "next_at": store.local_time(r["next_at"]), "until": store.local_time(r["until"])}
+    if r.get("silent"):
+        out["silent"] = True
+    return out
 
 
 def addressed(action, args):

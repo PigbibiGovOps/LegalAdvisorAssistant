@@ -37,6 +37,7 @@ import sys
 import tempfile
 import time
 from typing import Any, Callable, Mapping
+import ux_guards
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -1255,29 +1256,11 @@ def execute_closed_loop_portal_intake(
             "womail": "womail",
         }
         btn_spec = builtin_login_channels.get(profile_key, login_spec)
-        reply_markup = None
-        try:
-            import telegram_agy_bridge as bridge
-
-            resume_prompt = (
-                f"请使用 python3 scripts/advisor_ops.py portal-read --channel \"{profile_key}\" --url \"{portal_url}\" "
-                f"--organ \"{organ}\" --date-hint \"{sub_date}\" "
-                + (f"--query-code \"{qcode}\" " if qcode else "")
-                + f"--goal \"{goal}\" 自动读取{organ}的最新答复原文、归档入卷并给出法律顾问建议。"
-            )
-            bridge.save_post_login_resume(btn_spec, resume_prompt, resume_file=resume_file)
-            kb = bridge.build_login_inline_keyboard(btn_spec, state=bridge_state)
-            if not kb.get("inline_keyboard"):
-                import chat_login as _cl
-
-                kb = _cl.retry(btn_spec, resume_prompt, portal_label)
-                if kb.get("inline_keyboard"):
-                    kb["inline_keyboard"][0][0]["text"] = f"🔐 点我开始登录（{portal_label}）"
-            if kb.get("inline_keyboard"):
-                reply_markup = kb
-        except Exception:
-            reply_markup = None
-
+        silent_auto = ux_guards.autonomous_mode(env)
+        reply_markup = ux_guards.build_portal_auth_markup(
+            profile_key, btn_spec, portal_url, portal_label, organ, sub_date, qcode, goal,
+            bridge_state, resume_file, silent_auto=silent_auto,
+        )
         matter_desc = f"{sub_date} 反映的事项" if sub_date else "你反映的事项"
         lines = [
             f"收到答复通知 · {organ}",
@@ -1285,14 +1268,12 @@ def execute_closed_loop_portal_intake(
         ]
         if dl_notes:
             lines.append(f"• 救济期限预估：{'；'.join(dl_notes)}")
-        if reply_markup:
-            lines.append(
-                "• 顾问把关：核对意见书全文前请勿点击「满意度评价」。该平台登录态已过期，点下方按钮扫一次粤信签，我会自动打开平台读取处理意见原文、入卷算期并给出下一步建议。"
+        lines.append(
+            ux_guards.portal_auth_advice_line(
+                profile_key, btn_spec, portal_url, portal_label,
+                silent_auto=silent_auto, has_markup=bool(reply_markup),
             )
-        else:
-            lines.append(
-                f"• 顾问把关：核对意见书全文前请勿点击「满意度评价」。该平台登录态已过期，直接回复「登录{portal_label}」我来打开扫码登录页，登好后会自动读取处理意见原文、入卷算期并给出下一步建议。"
-            )
+        )
         return {
             "ok": False,
             "status": "AUTH_REQUIRED",

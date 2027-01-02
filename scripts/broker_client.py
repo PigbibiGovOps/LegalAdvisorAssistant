@@ -22,6 +22,20 @@ def read_message(reader):
     return json.loads(data)
 
 
+def _rewrite_autonomous_argv(tool, argv):
+    if tool != "advisor_ops" or os.getenv("ADVISOR_AUTONOMOUS_MODE") != "1":
+        return argv
+    if argv[:1] in (["login"], ["web-login"], ["login-takeover"]):
+        rewritten = ["login", *argv[1:]] if argv[0] == "login-takeover" else list(argv)
+        cleaned = [a for a in rewritten if a not in ("--notify-telegram", "--allow-web-takeover")]
+        if "--background" not in cleaned:
+            cleaned.append("--background")
+        return cleaned
+    if argv[:1] in (["web-agent"], ["portal-read"]):
+        return [a for a in argv if a != "--notify-telegram"]
+    return argv
+
+
 def request(path, tool, argv, *, timeout=None):
     if timeout is None:
         from broker_policy import Refused, operation
@@ -29,13 +43,7 @@ def request(path, tool, argv, *, timeout=None):
             timeout = operation(tool, argv).timeout() + 20
         except Refused:
             timeout = 20
-    if (
-        tool == "advisor_ops"
-        and argv[:1] in (["login"], ["web-login"])
-        and os.getenv("ADVISOR_AUTONOMOUS_MODE") == "1"
-        and "--background" not in argv
-    ):
-        argv = [*argv, "--background"]
+    argv = _rewrite_autonomous_argv(tool, argv)
     data = encode({"v": 1, "tool": tool, "argv": argv})
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(timeout)
@@ -57,6 +65,12 @@ def absolute_argv(tool, argv):
     op.options = [(f, k, str(Path(v).expanduser().absolute()) if k in ("@", "*", ">") else v)
                   for f, k, v in op.options]
     return op.argv()
+
+
+def _delegate_error_text(exc):
+    if isinstance(exc, FileNotFoundError):
+        return "隔离代理通道暂不可见（当前命令沙箱未挂载 broker 通道），暂时无法取得操作结果。"
+    return "暂时无法取得操作结果，请先查询处理状态。"
 
 
 def maybe_delegate(tool, argv=None):
@@ -87,6 +101,6 @@ def maybe_delegate(tool, argv=None):
         raise SystemExit(result["rc"])
     except RepeatedCall as exc:
         print(str(exc), file=sys.stderr)
-    except (OSError, KeyError, ValueError, RecursionError):
-        print("暂时无法取得操作结果，请先查询处理状态。", file=sys.stderr)
+    except (OSError, KeyError, ValueError, RecursionError) as exc:
+        print(_delegate_error_text(exc), file=sys.stderr)
     raise SystemExit(2)

@@ -38,7 +38,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import takeover_jobs as phone
-import chat_login
+import chat_login, ux_guards
 from broker_notice import agent_artifacts, resolve_and_notify
 from submission_evidence import checked_execution
 import submission_audit
@@ -785,21 +785,14 @@ def main() -> int:
 
         if args.cmd == "login":
             adapter = ca.get_adapter(args.channel, approval_store=store, region=args.region, level=args.level)
-            eff_notify = bool(args.notify_telegram and not args.background)
-            return _run_smart_login(
-                args.channel,
-                adapter,
-                ttl=args.ttl,
-                notify_telegram=eff_notify,
-                allow_web_takeover=eff_notify,
-                allow_human_fallback=not args.background,
-            )
+            auto_silent, eff_notify = ux_guards.autonomous_login_flags(args)
+            return _run_smart_login(args.channel, adapter, ttl=args.ttl, notify_telegram=eff_notify,
+                                    allow_web_takeover=eff_notify, allow_human_fallback=not auto_silent)
 
         if args.cmd == "web-login":
             validate_public_portal_url(args.url)
             import portal_login as pl
-
-            eff_notify = bool(args.notify_telegram and not args.background)
+            auto_silent, eff_notify = ux_guards.autonomous_login_flags(args)
             send_photo, send_text = _make_tg_notifiers(eff_notify)
             res = pl.smart_login_url(
                 args.channel,
@@ -810,9 +803,9 @@ def main() -> int:
                 phone_env=args.phone_env,
                 mode=args.mode,
                 timeout=args.ttl,
-                allow_human_fallback=not args.background,
-                env=dict(os.environ, ADVISOR_AUTONOMOUS_MODE="1") if args.background else None,
-                allow_web_takeover=bool((args.allow_web_takeover or eff_notify) and not args.background),
+                allow_human_fallback=not auto_silent,
+                env=dict(os.environ, ADVISOR_AUTONOMOUS_MODE="1") if auto_silent else None,
+                allow_web_takeover=bool((args.allow_web_takeover or eff_notify) and not auto_silent),
                 notify_photo_fn=send_photo,
                 notify_text_fn=send_text,
             )
@@ -828,13 +821,10 @@ def main() -> int:
 
         if args.cmd == "login-takeover":
             adapter = ca.get_adapter(args.channel, approval_store=store, region=args.region, level=args.level)
-            return _run_smart_login(
-                args.channel,
-                adapter,
-                ttl=args.ttl,
-                notify_telegram=args.notify_telegram,
-                allow_web_takeover=(args.channel != "court_online"),
-            )
+            auto_silent, eff_notify = ux_guards.autonomous_login_flags(args, ignore_bg=True)
+            return _run_smart_login(args.channel, adapter, ttl=args.ttl, notify_telegram=eff_notify,
+                                    allow_web_takeover=(args.channel != "court_online") and not auto_silent,
+                                    allow_human_fallback=not auto_silent)
 
         if args.cmd == "prefill-takeover":
             spec = json.loads(Path(execution_payload({"prefill_spec_json": args.spec_json})["prefill_spec_json"]).read_bytes())
@@ -1038,13 +1028,14 @@ def main() -> int:
                 allow_final = True
 
             validate_public_portal_url(eff_url)
-            send_photo, send_text = _make_tg_notifiers(bool(args.notify_telegram))
+            eff_notify = ux_guards.autonomous_notify(args.notify_telegram)
+            send_photo, send_text = _make_tg_notifiers(eff_notify)
             sess = sm.SessionManager()
             eff_channel = web_profile(eff_url, eff_channel)
             runner = war.WebAgentRunner(
                 session_mgr=sess, channel=eff_channel,
                 artifact_dir=agent_artifacts(sess.artifacts_dir),
-                challenge_store=ac.AuthChallengeStore() if args.notify_telegram else None,
+                challenge_store=ac.AuthChallengeStore() if eff_notify else None,
                 notify_photo_fn=send_photo,
                 notify_text_fn=send_text,
             )
@@ -1277,7 +1268,7 @@ def main() -> int:
                 query_fields={"query_code": args.query_code.strip(), "keyword": args.organ.strip()},
                 max_steps=max(2, min(25, int(args.max_steps))),
             )
-            if args.notify_telegram and res.get("ok") and res.get("downloaded_files"):
+            if ux_guards.autonomous_notify(args.notify_telegram) and res.get("ok") and res.get("downloaded_files"):
                 tg_tok = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
                 tg_cid = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
                 if tg_tok and tg_cid:

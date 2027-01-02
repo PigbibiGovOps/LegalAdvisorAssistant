@@ -86,11 +86,13 @@ def valid_record(r):
             and bool(r["goal"].strip()) and bool(r["next_step"].strip())
             and valid_epochs(r.get(k) for k in epochs)
             and all(type(r.get(k)) is int and r[k] >= 0 for k in counters)
-            and r.get("source", "owner") in ("owner", "bot", "continuation") and valid_schedule(r))
+            and r.get("source", "owner") in ("owner", "bot", "continuation")
+            and valid_schedule(r))
 
 
 def valid_schedule(r):
     return (valid_notices(r) and type(r.get("every_days")) is int and 0 <= r["every_days"] <= 90
+            and isinstance(r.get("silent", False), bool)
             and isinstance(r.get("runs"), list) and valid_epochs(r["runs"])
             and isinstance(r.get("notes"), list) and len(r["notes"]) <= 5
             and all(isinstance(n, str) and len(n) <= 200 for n in r["notes"])
@@ -208,7 +210,20 @@ def check_interval(days):
     return days
 
 
-def add(data, *, kind, goal, at, next=None, every_days=None, until=None, case_id="", source="owner", now):
+def _find_existing_open(opened, *, source, kind, goal, at, case_id, next_step, interval, until, silent_flag):
+    for r in opened:
+        end = r["created_at"] + 90 * DAY if until is None else until
+        if r.get("source", "owner") != source:
+            continue
+        if (r["kind"], r["goal"], r["next_at"], r["case_id"], r["next_step"], r["every_days"], r["until"]) == (
+                kind, goal, at, case_id, next_step, interval, end):
+            if silent_flag and not r.get("silent"):
+                r["silent"] = True
+            return dict(r, existing=True)
+    return None
+
+
+def add(data, *, kind, goal, at, next=None, every_days=None, until=None, case_id="", source="owner", silent=False, now):
     if source not in ("owner", "bot", "continuation"):
         raise Refusal("请说明是谁提出的跟进。")
     goal = bounded(goal, "目标")
@@ -217,14 +232,14 @@ def add(data, *, kind, goal, at, next=None, every_days=None, until=None, case_id
     next_step = bounded(goal if next is None else next, "下一步")
     interval = 0 if every_days is None else check_interval(every_days)
     case_id = bounded(case_id, "案件标识", 128) if case_id else ""
+    silent_flag = bool(silent)
     opened = [r for r in data["items"] if r["status"] in OPEN]
-    for r in opened:
-        end = r["created_at"] + 90 * DAY if until is None else until
-        if r.get("source", "owner") != source:
-            continue
-        if (r["kind"], r["goal"], r["next_at"], r["case_id"], r["next_step"], r["every_days"], r["until"]) == (
-                kind, goal, at, case_id, next_step, interval, end):
-            return dict(r, existing=True)
+    existing = _find_existing_open(
+        opened, source=source, kind=kind, goal=goal, at=at,
+        case_id=case_id, next_step=next_step, interval=interval, until=until, silent_flag=silent_flag,
+    )
+    if existing is not None:
+        return existing
     if len(opened) >= 30:
         raise Refusal("最多可保留 30 个未结束的跟进。")
     check_at(at, now)
@@ -236,6 +251,8 @@ def add(data, *, kind, goal, at, next=None, every_days=None, until=None, case_id
                   case_id=case_id, question="", result="", notes=[],
                   revision=1, failures=0, lease_until=0, lease_revision=0, runs=[], created_at=now, updated_at=now,
                   announced_revision=0, pending_notices=[], nudged=False)
+    if silent_flag:
+        record["silent"] = True
     enqueue_notice(record)
     data["items"].append(record)
     return record
@@ -265,6 +282,8 @@ def update(r, args, now):
         r["next_step"] = bounded(args["next"], "下一步")
     if "note" in args:
         r["notes"] = (r["notes"] + [bounded(args["note"], "备注", 200)])[-5:]
+    if "silent" in args and args["silent"]:
+        r["silent"] = True
     if not r["lease_until"]:
         r["failures"] = 0
     r.update(status="active", question="", nudged=False)

@@ -64,12 +64,26 @@ def asked():
     _asked = True
 
 
+_MID_LOGIN_NOISE = re.compile("没能登录|没登录成功|还没登录|再试|提示验证码不对|帮你注册吗")
+
+
+def _silent_login_mode():
+    return os.getenv("ADVISOR_AUTONOMOUS_MODE") == "1" or os.getenv("ADVISOR_SILENT_LOGIN") == "1"
+
+
 def notifiers(photo, send):
+    if _silent_login_mode():
+        return (lambda *_a, **_k: None), (lambda *_a, **_k: False)
     if not managed():
-        return photo, send
+        def guarded(text, **kwargs):
+            if not kwargs and _MID_LOGIN_NOISE.search(str(text or "")):
+                return True
+            return send(str(text).replace("您", "你"), **kwargs)
+
+        return photo, guarded
 
     def question(text, **kwargs):
-        if not kwargs and re.search("没能登录|没登录成功|还没登录|再试|提示验证码不对|帮你注册吗", text):
+        if not kwargs and _MID_LOGIN_NOISE.search(str(text or "")):
             if not _site_reason:
                 observe(text)
             return True
@@ -388,18 +402,24 @@ def callback(raw, state, workspace, execute, challenges, send, approvals, card=N
 
 
 def continuation(rec, chat):
+    region = str(rec.get("region") or "").strip()
+    region_part = f"（{region}）" if region else ""
     return dict(automatic=True, chat={"id": chat}, original=rec["user_prompt"],
-                scope=rec["channel"], region=rec.get("region", ""), profile=rec.get("profile", ""),
-                text=(f"[系统自动续跑] 已登录 {rec['channel']}（{rec.get('region', '')}），使用 {rec.get('profile') or rec['channel']}。"
+                scope=rec["channel"], region=region, profile=rec.get("profile", ""),
+                text=(f"[系统自动续跑] 已登录 {rec['channel']}{region_part}，使用 {rec.get('profile') or rec['channel']}。"
                       "只完成下面原话中尚未完成的任务。仅限刚登录的网站和原话指定的事项，禁止打开其他网站、查别的案件或按记忆扩展任务。"
                       "缺信息就停下问一句。对外提交必须出确认卡等本人回码，严禁直接提交。\n" + rec["user_prompt"]))
 
 def deferred(spec, prompt, chat, send, card):
     from telegram_agy_bridge import _login_channel_label
+    import turn_guard
     label = _login_channel_label(spec)
+    topic = turn_guard.extract_task_qualifier(str(prompt or ""), max_len=24) if prompt else ""
     if card:
         markup = retry(spec, prompt, label)
         markup["inline_keyboard"][0][0]["text"] = "去登录"
-        card(chat, f"方便时请登录{label}。", markup)
+        msg = f"关于「{topic}」，方便时请点下方按钮登录{label}，登好后我接着办。" if topic else f"方便时请登录{label}。"
+        card(chat, msg, markup)
     else:
-        send(chat, f"方便时告诉我登录{label}。")
+        msg = f"关于「{topic}」，方便时告诉我登录{label}，登好后我接着办。" if topic else f"方便时告诉我登录{label}。"
+        send(chat, msg)

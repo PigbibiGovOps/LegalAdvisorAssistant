@@ -5,7 +5,7 @@ import re
 import daily_review
 import followup_store as store
 from followup_store import start_time, work_hours
-from quiet_messages import internal
+from quiet_messages import internal, silent_autonomous
 
 LONG = 2800  # The whole time of an owner's request, see turn_guard.TOTAL_SECONDS.
 
@@ -76,7 +76,12 @@ AUTO_CLOSED_LOOP_PREFIX = "【新来件自动闭环】"
 
 def _due(r, now):
     goal = str(r.get("goal") or "")
-    eligible = not internal(r) or goal.startswith(AUTO_CLOSED_LOOP_PREFIX) or "[送达闭环:" in goal
+    eligible = (
+        not internal(r)
+        or bool(r.get("silent"))
+        or goal.startswith(AUTO_CLOSED_LOOP_PREFIX)
+        or "[送达闭环:" in goal
+    )
     return r["kind"] == "work" and eligible and r["status"] == "active" and r["next_at"] <= now <= r["until"]
 
 
@@ -111,7 +116,7 @@ def settle(claimed, rc, now, *, quota=None, rejected=False, login_specs=()):
             r["runs"].pop()
             return False
         if accept_outcome(r):
-            if r["status"] == "waiting_owner" and login_specs:
+            if r["status"] == "waiting_owner" and login_specs and (claimed.get("asked") or not silent_autonomous(r)):
                 import followup_login
                 on_notice = followup_login.notice_will_deliver(r)
                 for spec in login_specs:

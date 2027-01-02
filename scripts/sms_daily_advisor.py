@@ -184,11 +184,16 @@ def _l1_fallback_items(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]
         if not matched:
             continue
         tag = matched[0]
-        advice = (
-            "这可能是法院的通知，请尽快查收文书，核对期限。"
-            if tag in {"12368", "人民法院", "电子送达", "传票", "裁定书", "判决书", "开庭", "补正"}
-            else "请看看是否需要回复或申请复查。"
-        )
+        if tag in {"12368", "人民法院", "电子送达", "传票", "裁定书", "判决书", "开庭", "补正"}:
+            advice = "这可能是法院的通知，请尽快查收文书，核对期限。"
+        elif any(k in text for k in ("信访", "处理意见", "复查", "复核", "答复")):
+            advice = "收到信访或政务答复提示，建议尽快核对原文及 30 日复查期限，需要我跟进直接转发给我。"
+        elif any(k in text for k in ("复议", "信息公开", "听证", "告知书", "决定书")):
+            advice = "收到政务办理通知，建议核对答复内容与法定救济期限，需要我处理直接告诉我。"
+        elif any(k in text for k in ("12315", "12345", "投诉", "举报", "受理", "办结")):
+            advice = "收到投诉举报办理通知，请核对处理结果与期限，需要我跟进直接告诉我。"
+        else:
+            advice = "请看看是否需要回复或申请复查。"
         out.append(
             {
                 **court_sms.details(text),
@@ -406,7 +411,7 @@ def _decisions(candidates, result):
             if pos not in resolved and pos not in decisions:
                 decisions[pos] = sms_backlog.Retry({
                     "summary": sanitize_text_for_ai(item["text"], max_chars=80),
-                    "advice": "我试了三次，还是没能判断是否需要处理，请核对原短信。",
+                    "advice": "这条短信暂未完成自动研判，请先看上面摘要，如涉及案件或期限直接转发给我处理。",
                 })
     return decisions
 

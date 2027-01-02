@@ -38,24 +38,10 @@ import phone_messages
 import answer_promises
 import parallel_results
 import second_look
+import ux_guards
 from io_utils import atomic_write_json
 
-_CONTINUATION_PREFIXES = (
-    "补充",
-    "顺便补充",
-    "再补充",
-    "刚才那个",
-    "上面那个",
-    "上一条",
-    "改一下",
-    "不对",
-    "错了",
-    "重新",
-    "还有刚才",
-    "加上",
-    "把刚才",
-    "再加",
-)
+_CONTINUATION_PREFIXES = ux_guards._CONTINUATION_PREFIXES
 
 _PARALLEL_MEMORY_HEADER = (
     "【并行后台任务模式】委托人在主窗口任务尚未结束时发来了这条独立事项，你正在独立并行会话中处理。\n"
@@ -141,7 +127,7 @@ def can_dispatch_in_parallel(
         return False
     if state.get("pending_revision_approval_id"):
         return False
-    if any(text.startswith(p) for p in _CONTINUATION_PREFIXES):
+    if ux_guards.is_parallel_continuation_text(text):
         return False
     # Pure 4-digit confirmation code or explicit submit/cancel phrases belong on main thread
     if BARE_CODE.fullmatch(text) or re.fullmatch(r"\d{5,6}", text):
@@ -223,18 +209,26 @@ def own_reply(rc, stdout):
     had_silent = bool(_SILENT_LINE_RE.search(reply)) or reply.rstrip().endswith("[SILENT]")
     cleaned = _strip_silent(reply)
     if not had_silent:
-        return reply
+        return ux_guards.strip_interim_working_note(cleaned, reply)
     return re.sub(r"(?m)^\s*正在[^。\n]*(?:。|$)\s*", "", cleaned).strip() or "[SILENT]"
 
 
 def _send_login_buttons(br, specs, chat_id, send_text_fn, send_card_fn, followup):
+    import followup_runner
+    import quiet_messages as quiet
+    if quiet.silent_autonomous(followup) and not (isinstance(followup, dict) and followup.get("asked")):
+        return
+    topic = followup_runner.title(followup.get("goal", "")) if isinstance(followup, dict) and followup.get("goal") else ""
     for spec in specs:
         label = br._login_channel_label(spec)
         kb, on_notice = followup_login.keyboard_with_notice_state(followup, spec)
         if kb is None or on_notice:
             continue  # Registered on the queued question notice itself, not in a second message.
         from quiet_messages import gate
-        text = gate(f"方便时请登录{label}。", "请点下面的按钮登录。")
+        if topic:
+            text = f"「{topic}」需要登录{label}后才能继续，方便时请点下方按钮。"
+        else:
+            text = gate(f"方便时请登录{label}。", "请点下面的按钮登录。")
         if send_card_fn and kb.get("inline_keyboard"):
             send_card_fn(chat_id, text, kb)
         else:
@@ -507,6 +501,7 @@ class ParallelWorkerPool:
         if clean_text and not followup:
             clean_text = ensure_reply_matter_qualifier(clean_text, orig_question)
         clean_text, login_btns = br.extract_and_strip_login_buttons(clean_text)
+        clean_text = br.clean_owner_reply_text(clean_text)
         clean_text = turn_guard.form_reply(orig_question, worker_message(clean_text, followup), approval_ids)
         if turn_guard.english_interim(clean_text):
             clean_text = "" if followup or not owner else "这件事还在后台办，有结果我再告诉你。"
@@ -520,19 +515,21 @@ class ParallelWorkerPool:
             if result is False or isinstance(result, dict) and result.get("ok") is False:
                 raise OSError("Reply delivery failed")
         elif not any((followup, file_paths, photo_paths, approval_ids)):
-            send_text_fn(chat_id, "还没能确认结果，请再试一次。")
+            send_text_fn(chat_id, ux_guards.deliver_fallback_text(orig_question))
+
+        media_caption = ux_guards.deliver_media_caption(clean_text, file_paths, photo_paths, followup, orig_question)
 
         for p in file_paths:
             if send_doc_fn is not None:
                 try:
-                    br.send_preview(send_doc_fn, chat_id, p, "", send_text_fn, workspace)
+                    br.send_preview(send_doc_fn, chat_id, p, media_caption, send_text_fn, workspace)
                 except Exception:
                     pass
 
         for p in photo_paths:
             if send_photo_fn is not None:
                 try:
-                    br.send_preview(send_photo_fn, chat_id, p, "", send_text_fn, workspace)
+                    br.send_preview(send_photo_fn, chat_id, p, media_caption, send_text_fn, workspace)
                 except Exception:
                     pass
 
