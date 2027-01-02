@@ -290,6 +290,30 @@ def wording(f, check):
     t_cond = runner.title(long_cond)
     check("FU title strips leading wait preamble without ugly truncation",
           t_cond == "围绕示例1001号、1002号案重新提交政府信息公开申请" and "…" not in t_cond, t_cond)
+    jargon_goal = "在示例平台恢复后，围绕示例5536号和5537号案以二级静默方式新提对案涉制度文件公开申请（向示例市甲局和乙局）"
+    t_jargon = runner.title(jargon_goal)
+    check("FU title strips internal autonomy jargon and verbose parentheticals without mid-word clipping",
+          t_jargon == "围绕示例5536号和5537号案新提对案涉制度文件公开申请"
+          and "二级" not in t_jargon and "静默" not in t_jargon and "…" not in t_jargon, t_jargon)
+    login_wait_row = {
+        "goal": jargon_goal,
+        "kind": "work",
+        "status": "waiting_owner",
+        "lease_until": 0,
+        "revision": 2,
+        "until": f.now + 3600,
+        "question": "需要你点下方按钮完成一次短信登录。",
+        "result": "",
+        "source": "owner",
+        "login_buttons": {"abc123": {"spec": "gd_ysqgk", "revision": 2, "on_notice": True}},
+    }
+    plain_wait_row = dict(login_wait_row, login_buttons={}, question="这份申请是否继续提交？")
+    n_login = runner.notice(login_wait_row)
+    n_plain = runner.notice(plain_wait_row)
+    check("FU login-button waiting notice drops text-reply prompt and awkward wrapper while plain question keeps it",
+          "直接回我就行" not in n_login and "这件事要问你一句" not in n_login and "完成一次短信登录" in n_login
+          and "直接回我就行" in n_plain and "需要确认一下" in n_plain and "这件事要问你一句" not in n_plain,
+          (n_login, n_plain))
 
 
 def rapid_changes(f, check):

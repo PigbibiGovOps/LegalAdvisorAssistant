@@ -55,27 +55,54 @@ def work_prompt(r, now, approval_store=None):
                        "重复间隔天数": r["every_days"], "结束时间": store.local_time(r["until"])}, ensure_ascii=False)
 
 
+_INTERNAL_GOAL_TAG_RE = re.compile(r"^(?:【[^】]{1,24}】|\[[^\]]{1,48}\])\s*")
 _LEADING_WAIT_RE = re.compile(
     r"^(?:在|等|待|于)[^，,。；;\n]{2,24}(?:恢复|上线|开放|完成|结束|出结果|送达|到账)后[，,\s]*"
 )
+_INTERNAL_JARGON_RE = re.compile(
+    r"(?:以|按|采用|通过)?[一二三四ABCD1-4]级(?:静默|自动|自主)?(?:方式|模式|策略|流程)?"
+    r"|(?:以|按|采用|通过)?(?:静默自动|静默)(?:方式|模式)"
+)
+_LONG_PAREN_RE = re.compile(r"（[^）]{6,}）|\([^)]{6,}\)")
 
 
 def title(goal):
-    """Name a long follow-up by its core subject without chopping case numbers mid-token."""
+    """Name a long follow-up by its core subject without internal jargon or mid-token truncation."""
     raw = str(goal or "").strip()
-    if len(raw) <= 30:
-        return raw
-    core = _LEADING_WAIT_RE.sub("", raw).strip()
+    core = _INTERNAL_GOAL_TAG_RE.sub("", raw).strip()
     if len(core) < 6:
         core = raw
+    stripped = _LEADING_WAIT_RE.sub("", core).strip()
+    if len(stripped) >= 6:
+        core = stripped
+    cleaned = _INTERNAL_JARGON_RE.sub("", core).strip(" ，,、")
+    if len(cleaned) >= 6:
+        core = cleaned
     first = re.split(r"[。；;\n]", core)[0].strip()
-    if len(first) <= 30:
+    if len(first) <= 36:
         return first
-    clause = re.split(r"[，,]", first)[0].strip()
-    if 8 <= len(clause) <= 30:
+    compact = _LONG_PAREN_RE.sub("", first).strip(" ，,、")
+    if 8 <= len(compact) <= 36:
+        return compact
+    clause = re.split(r"[，,]", compact or first)[0].strip()
+    if 8 <= len(clause) <= 36:
         return clause
     import turn_guard
-    return turn_guard._truncate_preserving_docket(first, 28)
+    return turn_guard._truncate_preserving_docket(compact or first, 32)
+
+
+def _has_login_button(r):
+    if "kind" in r and "until" in r:
+        import followup_login
+        return bool(followup_login.login_rows(r))
+    buttons_map = r.get("login_buttons")
+    if not isinstance(buttons_map, dict) or not buttons_map:
+        return False
+    rev = r.get("revision")
+    return any(
+        isinstance(btn, dict) and (rev is None or btn.get("revision") == rev)
+        for btn in buttons_map.values()
+    )
 
 
 def notice(r):
@@ -89,7 +116,9 @@ def notice(r):
             return f"好，{first}提醒你{goal}{'，之后' + repeat + '一次' if repeat else ''}。（北京时间）"
         return f"好，{goal}我盯着，{first}去看{'，之后' + repeat + '看一次' if repeat else ''}。"
     if status == "waiting_owner":
-        return f"{goal}这件事要问你一句：\n{r['question']}\n\n直接回我就行。"
+        if _has_login_button(r):
+            return f"{goal}：\n{r['question']}"
+        return f"{goal}需要确认一下：\n{r['question']}\n\n直接回我就行。"
     if status == "stuck":
         return f"{goal}我试了三次都没办成，先停下了。要我再试就点「再试一次」，或者告诉我换个办法。"
     if status == "done":

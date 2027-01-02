@@ -727,3 +727,134 @@ def site_down_checks(check, root):
           and way_entries and way_entries[-1]["result"] == "site_down"
           and trace._outcome({"ok": False, "status": "SITE_DOWN", "reason": "site_down"}) == "site_down",
           (snap_r, state_reauth, lines_r, kb_r, way_entries))
+
+    # gd_ysqgk SMS defaults, apply-mode organ unit mapping, and live api/wechat/businesses parsing.
+    import sms_relay
+    from adapters import gd_ysqgk
+    ysq_sms = sms_relay.CHANNEL_SMS_DEFAULTS.get("gd_ysqgk") or {}
+    with patch.dict(os.environ, {"GD_YSQGK_PORTAL_URL": "https://ysqgk.gd.gov.cn/200002/query"}):
+        u_psb = ysq._resolve_portal_url({"target_organ": "广州市公安局", "portal_mode": "apply"})
+        u_gov = ysq._resolve_portal_url({"target_organ": "广州市政务服务和数据管理局", "portal_mode": "apply"})
+        u_other = ysq._resolve_portal_url({"target_organ": "示例市市场监督管理局", "portal_mode": "apply"})
+        u_explicit = ysq._resolve_portal_url({
+            "portal_url": "https://ysqgk.gd.gov.cn/200099/query",
+            "target_organ": "示例市市场监督管理局",
+            "portal_mode": "apply",
+        })
+    with patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("GD_YSQGK_PORTAL_URL", None)
+        u_fallback = ysq._resolve_portal_url({"target_organ": "示例市市场监督管理局", "portal_mode": "apply"})
+    check("gd_ysqgk registers SMS relay defaults, maps known organs, and preserves custom unit IDs when converting /query to /index",
+          ysq_sms.get("preset") == "gd-ysqgk-login" and "信息公开" in (ysq_sms.get("keywords") or ())
+          and u_psb == "https://ysqgk.gd.gov.cn/200019/index"
+          and u_gov == "https://ysqgk.gd.gov.cn/200043/index"
+          and u_other == "https://ysqgk.gd.gov.cn/200002/index"
+          and u_explicit == "https://ysqgk.gd.gov.cn/200099/index"
+          and u_fallback == "https://ysqgk.gd.gov.cn/200001/index",
+          (ysq_sms, u_psb, u_gov, u_other, u_explicit, u_fallback))
+
+    # _collect_ysqgk_response handles total>0, total==0, errcode!=0, full_status, and unix applied_at.
+    rec_ok, rows_ok, st_ok = set(), [], {"ok": False, "error": "", "count": 0}
+    gd_ysqgk._collect_ysqgk_response(
+        SimpleNamespace(
+            status=200,
+            url="https://ysqgk.gd.gov.cn/api/wechat/businesses/?phone=13800138000&captcha=123456",
+            json=lambda: {
+                "errcode": 0,
+                "errmessage": "",
+                "data": {
+                    "total": 1,
+                    "data": [{
+                        "id": 9001,
+                        "unit_id": 200019,
+                        "unit_name": "示例市公安局",
+                        "applied_at": 1767225600,
+                        "full_status": "已答复",
+                    }],
+                },
+            },
+        ),
+        received=rec_ok,
+        raw_rows=rows_ok,
+        api_state=st_ok,
+    )
+    rec_zero, rows_zero, st_zero = set(), [], {"ok": False, "error": "", "count": 0}
+    gd_ysqgk._collect_ysqgk_response(
+        SimpleNamespace(
+            status=200,
+            url="https://ysqgk.gd.gov.cn/api/wechat/businesses/?phone=13800138000&captcha=123456",
+            json=lambda: {"errcode": 0, "errmessage": "", "data": {"total": 0, "data": []}},
+        ),
+        received=rec_zero,
+        raw_rows=rows_zero,
+        api_state=st_zero,
+    )
+    rec_err, rows_err, st_err = set(), [], {"ok": False, "error": "", "count": 0}
+    gd_ysqgk._collect_ysqgk_response(
+        SimpleNamespace(
+            status=200,
+            url="https://ysqgk.gd.gov.cn/api/wechat/businesses/?phone=13800138000&captcha=000000",
+            json=lambda: {"errcode": 1, "errmessage": "短信验证码已过期"},
+        ),
+        received=rec_err,
+        raw_rows=rows_err,
+        api_state=st_err,
+    )
+    check("gd_ysqgk parses businesses JSON for non-empty, empty total==0, and non-zero errcode",
+          st_ok["ok"] and gd_ysqgk._valid_list(rec_ok, rows_ok)
+          and gd_ysqgk._format_ysqgk_date(1767225600) == "2026-01-01"
+          and st_zero["ok"] and gd_ysqgk._valid_list(rec_zero, rows_zero) and rows_zero == []
+          and (not st_err["ok"]) and "过期" in st_err["error"],
+          (st_ok, rows_ok, st_zero, st_err))
+
+    # _quick_login handles query.js total==0 modal by resetting login_feedback and storing query-args.
+    q_listeners = {}
+    q_evals = []
+    q_page = MagicMock()
+    q_page.url = "https://ysqgk.gd.gov.cn/200001/query"
+    q_page.on.side_effect = lambda ev, fn: q_listeners.__setitem__(ev, fn)
+    q_page.remove_listener.side_effect = lambda ev, fn: q_listeners.pop(ev, None)
+    q_page.evaluate.side_effect = lambda script, arg=None: q_evals.append((script, arg))
+
+    def _q_locator(sel):
+        loc = MagicMock()
+        loc.first = loc
+        loc.last = loc
+        if "#phone" in sel or "#vericode-frame" in sel or "input#captcha" in sel or "#submit" in sel:
+            loc.count.return_value = 1
+        else:
+            loc.count.return_value = 0
+        loc.get_attribute.return_value = "captcha"
+        return loc
+
+    q_page.locator.side_effect = _q_locator
+    q_feedback = MagicMock()
+    q_feedback.problem.return_value = "ambiguous"
+
+    def _q_click(btn, action):
+        cb = q_listeners.get("response")
+        if cb:
+            cb(SimpleNamespace(
+                status=200,
+                url="https://ysqgk.gd.gov.cn/api/wechat/businesses/?phone=13800138000&captcha=654321",
+                json=lambda: {"errcode": 0, "errmessage": "", "data": {"total": 0, "data": []}},
+            ))
+
+    q_run = SimpleNamespace(
+        page=q_page,
+        phone="13800138000",
+        site=SimpleNamespace(env={}),
+        feedback=q_feedback,
+        visit=lambda _url: False,
+        fill=lambda *_a, **_kw: None,
+        sms=lambda _btn, _preset: "654321",
+        click=_q_click,
+        inspect=lambda: (_ for _ in ()).throw(AssertionError("inspect must not fire on empty-result errcode=0")),
+    )
+    ysq_q = GdYsqgkAdapter(session_mgr=mgr)
+    q_method = ysq_q._quick_login(q_run)
+    q_logged_in = ysq_q._is_logged_in_page(q_page)
+    check("gd_ysqgk _quick_login accepts total==0 errcode=0, resets error-modal feedback, and persists query-args",
+          q_method == "sms" and q_logged_in and q_feedback.reset.called
+          and any(isinstance(arg, dict) and arg.get("captcha") == "654321" for _, arg in q_evals),
+          (q_method, q_logged_in, q_feedback.reset.call_count, q_evals))

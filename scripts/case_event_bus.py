@@ -262,6 +262,8 @@ def _build_events_from_watch(
             ev_type = "petition_update"
         organ_txt = str(pa.get("organ") or pa.get("target_organ") or "").strip()
         subj_txt = str(pa.get("subject") or pa.get("title") or "").strip()
+        notice_txt = str(pa.get("notice_text") or "").strip()[:800]
+        extra_notice = "" if not notice_txt or notice_txt in summary else notice_txt
         events.append(
             {
                 **progress.context_fields(pa), "source": "petition", "verified_blank": ev_type == "petition_blank_closure",
@@ -269,7 +271,8 @@ def _build_events_from_watch(
                 "case_ref": case_ref,
                 "event_date": str(pa.get("reply_date") or pa.get("closed_at") or pa.get("date") or "").strip(),
                 "summary": summary,
-                "text_blob": " ".join(filter(None, (organ_txt, subj_txt, case_ref, tag, summary))),
+                **({"notice_text": notice_txt} if notice_txt else {}),
+                "text_blob": " ".join(filter(None, (organ_txt, subj_txt, case_ref, tag, summary, extra_notice))),
                 "review_period": bool(pa.get("review_period")),
                 "deadline_hint": "" if pa.get("review_period") else ("30日内复查" if ev_type == "petition_substantive_reply" else pa.get("deadline_hint", "")),
                 "event_key": _event_fingerprint("petition", ev_type, f"{case_ref}|{tag}|{summary[:80]}"),

@@ -205,7 +205,7 @@ def is_truncated_pushplus_sms(entry: dict) -> bool:
     return False
 
 
-def clean(text):
+def clean(text, max_len: int = 52):
     from case_event_matching import _QUERY_CODE_RE
     value = " ".join(str(text or "").split())
     stripped = _PUSHPLUS_ENVELOPE.sub("", value).strip()
@@ -225,7 +225,10 @@ def clean(text):
         value = value.rstrip("）")
     elif value.startswith("（") and value.count("（") > value.count("）"):
         value = value.lstrip("（")
-    return value[:52]
+    return value[:max_len]
+
+
+_ROUTING_TOPIC_RE = re.compile(r"^(?:请转|转交|转送|请求|要求|关于|反映|投诉|举报|申请|查询|依法|向)")
 
 
 def subject(entry):
@@ -234,6 +237,8 @@ def subject(entry):
     if not topic:
         topic = clean(entry.get("summary"))
     if organ and organ not in topic:
+        if topic and _ROUTING_TOPIC_RE.match(topic):
+            return f"{organ}（{topic}）"
         return f"{organ}的{topic or '来信'}"
     return topic or organ or "这份通知"
 
@@ -322,16 +327,68 @@ def _short_event_date(raw_date):
     return f"{int(m.group(1))}月{int(m.group(2))}日" if m else ""
 
 
+_GIST_WRAPPER_RE = re.compile(
+    r"^(?:承办单位|[^，。]{2,24})(?:有了答复|把事项标为已办结，但只写了|发出了程序性告知)[，,：:]\s*"
+)
+_GIST_TRAILING_RE = re.compile(r"\s*(?:查看评价历史[。.]?)?\s*请看看有无异议.*$")
+_GIST_SALUTATION_RE = re.compile(r"^(?:尊敬的)?[\u4e00-\u9fff]{2,4}(?:先生|女士|同志)?\s*[：:]\s*")
+_GIST_GREETING_RE = re.compile(r"^(?:您|你)好[！!，,。\s]*")
+_GIST_PREAMBLE_MARKER_RE = re.compile(
+    r"(?:现(?:将有关情况|就有关情况)?(?:回复|答复|告知|处理意见)如下|回复如下|答复如下|处理意见如下|核查情况如下|调查情况如下)[：:]\s*"
+)
+_GIST_RECEIPT_SENT_RE = re.compile(
+    r"^(?:本机关|我局|我委|我院|我单位|我厅)于?\d{4}年\d{1,2}月\d{1,2}日(?:收到|收悉)(?:您|你)?[^。！？!?]{0,120}[。！？!?]\s*"
+)
+_GIST_RECEIPT_PREFIX_RE = re.compile(
+    r"^(?:本机关|我局|我委|我院|我单位|我厅)于?\d{4}年\d{1,2}月\d{1,2}日(?:收到|收悉)"
+)
+_GIST_SECTION_NO_RE = re.compile(r"^(?:[一二三四五六七八九十]+[、.．]|[（(][一二三四五六七八九十\d]+[）)]|\d+[.、．])\s*")
+_GIST_COURTESY_RE = re.compile(r"^(?:感谢您|特此回复|特此告知|此复|如对本处理意见不服|如不服)")
+_GIST_LONG_NUM_RE = re.compile(r"(?:工单号为|案件编号为|编号为|单号为|工单号|编号|单号)?[：:\s]*\d{5,}\s*的?")
+_HOTLINE_LABELS = (
+    ("12345", "政务热线"),
+    ("12315", "消保热线"),
+    ("12309", "检察热线"),
+    ("12368", "法院热线"),
+)
+
+
 def _triage_gist(entry, raw_name):
-    raw = str(entry.get("raw_summary") or "").strip()
+    raw = str(entry.get("notice_text") or entry.get("raw_summary") or "").strip()
     if not raw or not clean(entry.get("subject")):
         return ""
-    gist = clean(raw)
-    gist = re.sub(r"[。！？!?].*$", "", gist).strip(" ·，：:；;｜|（）(),")
+    body = " ".join(raw.split())
+    body = _GIST_WRAPPER_RE.sub("", body)
+    body = _GIST_TRAILING_RE.sub("", body)
+    body = _GIST_SALUTATION_RE.sub("", body)
+    body = _GIST_GREETING_RE.sub("", body)
+    marker = _GIST_PREAMBLE_MARKER_RE.search(body)
+    if marker:
+        body = body[marker.end() :].strip()
+    else:
+        body = _GIST_RECEIPT_SENT_RE.sub("", body).strip()
+    for code, label in _HOTLINE_LABELS:
+        body = body.replace(code, label)
+    body = _GIST_LONG_NUM_RE.sub("", body)
+    body = clean(body, max_len=240)
+    sentences = []
+    for part in re.split(r"[。！？!?]+", body):
+        s = _GIST_SECTION_NO_RE.sub("", part.strip()).strip(" ·，：:；;｜|（）(),")
+        if len(s) >= 6 and not _GIST_COURTESY_RE.match(s) and not _GIST_RECEIPT_PREFIX_RE.match(s):
+            sentences.append(s)
+    if not sentences:
+        return ""
+    gist = sentences[0]
+    if (
+        len(sentences) >= 2
+        and len(gist) <= 22
+        and (gist.startswith("关于") or gist.endswith(("问题", "事项", "情况", "诉求")))
+    ):
+        gist = sentences[1]
     if not gist or len(gist) < 6 or gist in raw_name or raw_name in gist:
         return ""
-    if len(gist) > 36:
-        gist = gist[:35].rstrip(" ·，：:；;、") + "…"
+    if len(gist) > 42:
+        gist = gist[:41].rstrip(" ·，：:；;、") + "…"
     return gist
 
 
