@@ -228,12 +228,33 @@ def _check_prepare_guards(check, root: Path, mgr):
     ysq_prep = GdYsqgkAdapter(approval_store=ap_store, session_mgr=mgr)
     with patch.dict(os.environ, {"LEGAL_CASES_DIR": str(cases_tmp)}):
         prep_ok = ysq_prep.prepare({"target_organ": "广州市公安局", "summary": "申请公开现行有效工作规范", "docs": [str(app_imgs[0])]})
-        prep_umap = (ap_store.get(prep_ok["approval_id"]).get("payload") or {}).get("upload_map") or {}
+        prep_rec = ap_store.get(prep_ok["approval_id"])
+        prep_payload = prep_rec.get("payload") or {}
+        prep_atts = [Path(x).name for x in (prep_payload.get("attachments") or [])]
+        prep_custom = ysq_prep.prepare(
+            {"target_organ": "广州市公安局", "summary": "申请公开现行有效工作规范", "upload_map": {"attachment_files": [str(app_imgs[0])]}}
+        )
+        custom_umap = (ap_store.get(prep_custom["approval_id"]).get("payload") or {}).get("upload_map") or {}
         commit_imgs, commit_err = gd_ysqgk._prepare_ysqgk_upload_images({"upload_map": {"attachment_files": [str(app_imgs[0])]}}, root / "ysqgk_tmp_out", max_files=5)
         over_imgs, over_err = gd_ysqgk._prepare_ysqgk_upload_images({"upload_map": {"attachment_files": [str(p) for p in app_imgs]}}, root / "ysqgk_tmp_out", max_files=5)
         prep_over_err = _expect_adapter_error(lambda: ysq_prep.prepare({"target_organ": "广州市公安局", "summary": "申请公开现行有效工作规范", "docs": [str(p) for p in app_imgs[:5]]}))
         prep_long_err = _expect_adapter_error(lambda: ysq_prep.prepare({"target_organ": "广州市公安局", "summary": "申请公开现行有效工作规范", "description": "规" * 4001, "docs": [str(app_imgs[0])]}))
         prep_phone_err = _expect_adapter_error(lambda: ysq_prep.prepare({"target_organ": "广州市公安局", "summary": "申请公开现行有效工作规范", "description": "请勿致电 13800138000，请书面答复。", "forbid_phones": ["13800138000"], "docs": [str(app_imgs[0])]}))
+        import autonomy_policy as autopol
+
+        pol_t2 = {
+            "enabled": True,
+            "trial_until": "2027-12-31",
+            "channels": ["gd_ysqgk"],
+            "actions": ["info_disclosure_request"],
+            "max_per_day": 8,
+            "allow_brokered_tier2": True,
+        }
+        rec_bus = dict(prep_rec, payload={**prep_payload, "case_id": "case-demo-1", "action_class": "info_disclosure_request", "identity_mode": "real_name"})
+        rec_cust = dict(ap_store.get(prep_custom["approval_id"]), payload={**(ap_store.get(prep_custom["approval_id"]).get("payload") or {}), "case_id": "case-demo-1", "action_class": "info_disclosure_request", "identity_mode": "real_name"})
+        with patch.object(autopol, "_active_real_name_case", return_value={"id": "case-demo-1"}):
+            ok_bus, why_bus = autopol.evaluate(rec_bus, ap_store, pol_t2)
+            ok_cust, why_cust = autopol.evaluate(rec_cust, ap_store, pol_t2)
 
     res_long = ysq_prep._submit_native_ysqgk_apply_form(
         MagicMock(),
@@ -242,7 +263,11 @@ def _check_prepare_guards(check, root: Path, mgr):
         target_url="https://ysqgk.gd.gov.cn/200019/apply?type=1",
     )
     ok_checks = [
-        [Path(x).name for x in prep_umap.get("identity_proof", [])] == ["申请人身份证明材料.jpg"],
+        prep_atts == ["申请人身份证明材料.jpg"],
+        not any(k in prep_payload for k in ("agent_goal", "upload_map", "field_values")),
+        [Path(x).name for x in custom_umap.get("identity_proof", [])] == ["申请人身份证明材料.jpg"],
+        ok_bus is True,
+        ok_cust is False and "自定义网页操作" in why_cust,
         commit_err == "",
         commit_imgs == [str(app_imgs[0])],
         over_imgs == [],
@@ -254,9 +279,9 @@ def _check_prepare_guards(check, root: Path, mgr):
         res_long.get("not_submitted") is True,
     ]
     check(
-        "gd_ysqgk pins default ID proof in prepare() only and rejects excess images, >4000-char body, or forbidden phone",
+        "gd_ysqgk pins default ID proof cleanly for Tier-2 business payloads while blocking custom execution_fields and invalid inputs",
         all(ok_checks),
-        (prep_umap, commit_imgs, over_err, prep_over_err, prep_long_err, prep_phone_err, res_long),
+        (prep_atts, prep_payload, custom_umap, ok_bus, why_bus, ok_cust, why_cust, commit_imgs, over_err, prep_over_err, prep_long_err, prep_phone_err, res_long),
     )
 
 

@@ -594,12 +594,6 @@ class GdYsqgkAdapter(BaseChannelAdapter):
         if not summary:
             raise AdapterError("广东省政府信息公开预填失败：缺少公开内容摘要 summary")
         payload = dict(payload)
-        if not payload.get("prefill_spec_json") and not str(payload.get("agent_goal") or "").strip():
-            payload["agent_goal"] = self._default_ysqgk_agent_goal(organ, summary)
-        if not payload.get("upload_map"):
-            all_up = [str(p) for p in [*(payload.get("docs") or []), *(payload.get("attachments") or [])] if str(p).strip()]
-            if all_up:
-                payload["upload_map"] = {"attachment_files": all_up}
         prepare_ysqgk_payload(payload)
         gate_report = self._run_gate_check(payload)
         if not gate_report["passed"]:
