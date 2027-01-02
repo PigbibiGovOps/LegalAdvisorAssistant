@@ -1102,3 +1102,42 @@ def site_down_checks(check, root):
           and res_long_body.get("status") == "NEEDS_USER_INPUT" and res_long_body.get("not_submitted") is True
           and "超过平台字数上限" in str(res_long_body.get("note") or ""),
           (u_overlay, u_env_map, prep_umap, commit_imgs, over_err, prep_over_imgs_err, prep_long_body_err, res_long_body))
+
+    # Unmapped target_organ refuses native fallback to 200001, and mismatched hidden unit_id aborts pre-submit.
+    res_unmapped = ysq_q._commit_live_ysqgk_submission(
+        "apr_unmapped_organ",
+        {"target_organ": "深圳市教育局", "summary": "申请公开校历规范"},
+    )
+    bad_uid_page = MagicMock()
+    bad_uid_page.url = "https://ysqgk.gd.gov.cn/200019/apply?type=1"
+    bad_uid_loc = MagicMock()
+    bad_uid_loc.first = bad_uid_loc
+    bad_uid_loc.count.return_value = 1
+    bad_uid_loc.input_value.return_value = "200001"
+    bad_uid_page.locator.return_value = bad_uid_loc
+    res_bad_uid = ysq_q._submit_native_ysqgk_apply_form(
+        bad_uid_page,
+        approval_id="apr_bad_uid",
+        payload={
+            "target_organ": "广州市公安局",
+            "summary": "申请公开工作规范",
+            "field_values": {
+                "name": "张三",
+                "idcard": "44010119900101001X",
+                "postcode": "510000",
+                "address": "广东省广州市越秀区示例路1号",
+                "phone": "13800138000",
+                "email": "sample@example.com",
+                "information_name": "工作规范",
+                "description": "申请公开工作规范。",
+            },
+            "upload_map": {"attachment_files": [str(sample_jpg)]},
+        },
+        target_url="https://ysqgk.gd.gov.cn/200019/apply?type=1",
+    )
+    check("gd_ysqgk refuses unverified fallback recipient and aborts on mismatched form unit_id",
+          res_unmapped.get("status") == "NEEDS_USER_INPUT" and res_unmapped.get("not_submitted") is True
+          and "单位编号" in str(res_unmapped.get("note") or "")
+          and res_bad_uid.get("status") == "NEEDS_USER_INPUT" and res_bad_uid.get("not_submitted") is True
+          and "200001" in str(res_bad_uid.get("note") or "") and "200019" in str(res_bad_uid.get("note") or ""),
+          (res_unmapped, res_bad_uid))

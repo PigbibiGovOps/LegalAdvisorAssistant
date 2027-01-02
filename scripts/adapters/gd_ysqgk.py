@@ -607,31 +607,50 @@ class GdYsqgkAdapter(BaseChannelAdapter):
     portal_url = DEFAULT_GD_YSQGK_PORTAL_URL
     requires_call_brief = False
 
+    def _resolve_apply_target(
+        self,
+        payload: Mapping[str, Any] | None = None,
+        *,
+        env: Mapping[str, str] = os.environ,
+    ) -> tuple[str, bool, str]:
+        """Resolve an apply-mode URL together with whether the recipient unit was explicitly verified."""
+        data = payload if isinstance(payload, Mapping) else {}
+        explicit = str(data.get("portal_url") or "").strip()
+        if explicit.startswith(("https://", "http://")):
+            url = _to_apply_url(explicit)
+            m_uid = re.match(r"^https?://ysqgk\.gd\.gov\.cn/(\d{4,12})/", url, re.I)
+            return url, True, (m_uid.group(1) if m_uid else "")
+        unit_id = str(data.get("unit_id") or data.get("ysqgk_unit_id") or "").strip()
+        if _UNIT_ID_RE.match(unit_id):
+            return f"https://ysqgk.gd.gov.cn/{unit_id}/index", True, unit_id
+        field_vals = data.get("field_values") if isinstance(data.get("field_values"), Mapping) else {}
+        organ_txt = " ".join(
+            str(x or "").strip()
+            for x in (data.get("target_organ"), data.get("organ"), field_vals.get("target_organ"))
+            if str(x or "").strip()
+        )
+        for organ_kw, mapped_id in _ysqgk_unit_id_map(env):
+            if organ_kw in organ_txt:
+                return f"https://ysqgk.gd.gov.cn/{mapped_id}/index", True, mapped_id
+        env_url = str(env.get("GD_YSQGK_PORTAL_URL") or "").strip()
+        if env_url.startswith(("https://", "http://")):
+            return _to_apply_url(env_url), False, ""
+        return DEFAULT_GD_YSQGK_APPLY_URL, False, ""
+
     def _resolve_portal_url(self, payload: dict[str, Any] | None = None) -> str:
         """Resolve a live unit-scoped URL (`/<unit_id>/query` or `/<unit_id>/index`) since bare root returns 404/error."""
         data = payload if isinstance(payload, dict) else {}
         apply_mode = str(data.get("portal_mode") or "").strip().lower() == "apply"
+        if apply_mode:
+            url, _, _ = self._resolve_apply_target(data, env=os.environ)
+            return url
         explicit = str(data.get("portal_url") or "").strip()
         if explicit.startswith(("https://", "http://")):
-            return _to_apply_url(explicit) if apply_mode else explicit
-        unit_id = str(data.get("unit_id") or "").strip()
+            return explicit
+        unit_id = str(data.get("unit_id") or data.get("ysqgk_unit_id") or "").strip()
         if _UNIT_ID_RE.match(unit_id):
-            suffix = "index" if apply_mode else "query"
-            return f"https://ysqgk.gd.gov.cn/{unit_id}/{suffix}"
+            return f"https://ysqgk.gd.gov.cn/{unit_id}/query"
         env_url = os.environ.get("GD_YSQGK_PORTAL_URL", "").strip()
-        if apply_mode:
-            field_vals = data.get("field_values") if isinstance(data.get("field_values"), dict) else {}
-            organ_txt = " ".join(
-                str(x or "").strip()
-                for x in (data.get("target_organ"), data.get("organ"), field_vals.get("target_organ"))
-                if str(x or "").strip()
-            )
-            for organ_kw, mapped_id in _ysqgk_unit_id_map(os.environ):
-                if organ_kw in organ_txt:
-                    return f"https://ysqgk.gd.gov.cn/{mapped_id}/index"
-            if env_url.startswith(("https://", "http://")):
-                return _to_apply_url(env_url)
-            return DEFAULT_GD_YSQGK_APPLY_URL
         if env_url.startswith(("https://", "http://")):
             return env_url
         return self.portal_url
@@ -1262,6 +1281,35 @@ class GdYsqgkAdapter(BaseChannelAdapter):
                 "note": "申请内容超过平台字数上限（确认尚未提交）：" + "；".join(limit_errors) + "，请精简正文并重新确认后再提交。",
             }
 
+        expected_uid = ""
+        m_uid = re.match(r"^https?://ysqgk\.gd\.gov\.cn/(\d{4,12})/", str(target_url or ""), re.I)
+        if m_uid:
+            expected_uid = m_uid.group(1)
+        if expected_uid:
+            cur_url = str(getattr(page, "url", "") or "")
+            if cur_url and f"/{expected_uid}/" not in cur_url:
+                return {
+                    "ok": False,
+                    "confirmed": False,
+                    "not_submitted": True,
+                    "status": "NEEDS_USER_INPUT",
+                    "note": f"页面实际地址（{cur_url}）与目标单位编号（{expected_uid}）不一致，为防错发已确认尚未提交。",
+                }
+            try:
+                uid_loc = page.locator("input[name='unit_id']").first
+                if uid_loc.count() > 0 and callable(getattr(uid_loc, "input_value", None)):
+                    page_uid = str(uid_loc.input_value(timeout=1000) or "").strip()
+                    if page_uid and page_uid != expected_uid:
+                        return {
+                            "ok": False,
+                            "confirmed": False,
+                            "not_submitted": True,
+                            "status": "NEEDS_USER_INPUT",
+                            "note": f"页面表单受理单位编号（{page_uid}）与目标单位编号（{expected_uid}）不一致，为防错发已确认尚未提交。",
+                        }
+            except Exception:
+                pass
+
         def _fill(sel: str, value: str) -> None:
             loc = page.locator(sel).first
             if loc.count() > 0:
@@ -1650,7 +1698,19 @@ class GdYsqgkAdapter(BaseChannelAdapter):
         organ = str(payload.get("target_organ") or payload.get("organ") or "").strip()
         summary = str(payload.get("summary") or "").strip()
         agent_goal = str(payload.get("agent_goal") or "").strip() or self._default_ysqgk_agent_goal(organ, summary)
-        resolved_entry = self._resolve_portal_url({**payload, "portal_mode": payload.get("portal_mode") or "apply"})
+        resolved_entry, recipient_verified, _ = self._resolve_apply_target(payload)
+        if not recipient_verified:
+            return {
+                "ok": False,
+                "confirmed": False,
+                "not_submitted": True,
+                "status": "NEEDS_USER_INPUT",
+                "note": (
+                    f"未找到受理机关「{organ or '未指定'}」对应的广东政府信息公开平台单位编号（unit_id），"
+                    "为防止错发至默认受理机关已确认尚未提交；请在请求中补充 unit_id / portal_url，"
+                    "或在 channels.local.json / GD_YSQGK_UNIT_MAP_JSON 中配置该机关映射后重试。"
+                ),
+            }
         target_url = _to_apply_form_url(resolved_entry)
         field_values = {str(k): str(v) for k, v in (payload.get("field_values") or {}).items()}
         if organ and "target_organ" not in field_values:
