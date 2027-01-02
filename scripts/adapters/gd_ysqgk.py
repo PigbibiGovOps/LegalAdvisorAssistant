@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import re
 import tempfile
@@ -84,6 +85,10 @@ _POSTCODE_RE = re.compile(r"^\d{6}$")
 _IDCARD_RE = re.compile(r"^(?:\d{15}|\d{17}[0-9Xx])$")
 _EMAIL_RE = re.compile(r"^[A-Za-z\d]+(?:[-_.][A-Za-z\d]+)*@(?:[A-Za-z\d]+[-.])+[A-Za-z\d]{2,16}$")
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif"}
+_DEFAULT_MAX_UPLOAD_IMAGES = 5
+_DEFAULT_MAX_TITLE_CHARS = 200
+_DEFAULT_MAX_DOC_NO_CHARS = 100
+_DEFAULT_MAX_DESC_CHARS = 4000
 _ID_PROOF_NAMES = (
     "申请人身份证明材料.pdf",
     "申请人身份证明材料.jpg",
@@ -92,21 +97,110 @@ _ID_PROOF_NAMES = (
 )
 
 
-def _ysqgk_profile_candidates() -> list[Path]:
+def _load_ysqgk_channel_config(env: Mapping[str, str] = os.environ) -> dict[str, Any]:
+    """Load declarative gd_ysqgk config merged with personal channels.local.json overlay."""
+    base_path = Path(__file__).resolve().parent.parent.parent / "config" / "channels.json"
+    merged: dict[str, Any] = {}
+    try:
+        import personal_profile as pp
+
+        merged = pp.load_merged_config("channels.json", base_path=base_path, env=env)
+    except Exception:
+        try:
+            merged = json.loads(base_path.read_text(encoding="utf-8"))
+        except Exception:
+            merged = {}
+    channels = merged.get("channels") if isinstance(merged, dict) else {}
+    ch = channels.get("gd_ysqgk") if isinstance(channels, dict) else {}
+    return dict(ch) if isinstance(ch, dict) else {}
+
+
+def _ysqgk_unit_id_map(env: Mapping[str, str] = os.environ) -> list[tuple[str, str]]:
+    """Merge built-in, channels.json/personal-overlay, and env JSON unit_id mappings (longest key first)."""
+    mapping: dict[str, str] = {k: v for k, v in KNOWN_YSQGK_UNIT_IDS}
+    cfg = _load_ysqgk_channel_config(env)
+    cfg_units = cfg.get("unit_ids")
+    if isinstance(cfg_units, dict):
+        for organ_kw, uid in cfg_units.items():
+            k = str(organ_kw or "").strip()
+            v = str(uid or "").strip()
+            if k and _UNIT_ID_RE.fullmatch(v):
+                mapping[k] = v
+    raw_env_map = str(env.get("GD_YSQGK_UNIT_MAP_JSON") or "").strip()
+    if raw_env_map:
+        try:
+            env_units = json.loads(raw_env_map)
+        except Exception:
+            env_units = {}
+        if isinstance(env_units, dict):
+            for organ_kw, uid in env_units.items():
+                k = str(organ_kw or "").strip()
+                v = str(uid or "").strip()
+                if k and _UNIT_ID_RE.fullmatch(v):
+                    mapping[k] = v
+    return sorted(mapping.items(), key=lambda kv: (-len(kv[0]), kv[0]))
+
+
+def _ysqgk_limits(env: Mapping[str, str] = os.environ) -> dict[str, int]:
+    """Read declarative portal upload and text limits from merged channels config."""
+    cfg = _load_ysqgk_channel_config(env)
+
+    def _pos_int(key: str, default: int) -> int:
+        try:
+            val = int(cfg.get(key))
+            return val if val > 0 else default
+        except (TypeError, ValueError):
+            return default
+
+    return {
+        "max_images": _pos_int("max_attachments", _DEFAULT_MAX_UPLOAD_IMAGES),
+        "max_title_chars": _pos_int("max_title_chars", _DEFAULT_MAX_TITLE_CHARS),
+        "max_doc_no_chars": _pos_int("max_doc_no_chars", _DEFAULT_MAX_DOC_NO_CHARS),
+        "max_description_chars": _pos_int("max_body_chars", _DEFAULT_MAX_DESC_CHARS),
+    }
+
+
+def _ysqgk_profile_candidates(env: Mapping[str, str] = os.environ) -> list[Path]:
     """Return candidate local real-name profile markdown paths without requiring gov_portal_registrar."""
+    out: list[Path] = []
+    seen: set[str] = set()
+
+    def _push(p: Path) -> None:
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+
     try:
         import gov_portal_registrar as gpr
-        return list(gpr._profile_candidates())
+
+        for p in gpr._profile_candidates():
+            _push(Path(p))
     except ImportError:
         pass
-    out: list[Path] = []
-    if os.environ.get("LEGAL_PROFILE_DIR"):
-        out.append(Path(os.environ["LEGAL_PROFILE_DIR"]).expanduser() / "当事人常用信息.md")
-    ws = Path(os.environ.get("ADVISOR_WORKSPACE") or Path(__file__).resolve().parent.parent.parent)
-    out.append(ws / "private_profile" / "当事人常用信息.md")
-    if os.environ.get("LEGAL_TEMPLATE_DIR"):
-        out.append(Path(os.environ["LEGAL_TEMPLATE_DIR"]).expanduser() / "当事人常用信息.md")
-    out.append(Path.home() / "LegalCases/通用模板/当事人常用信息.md")
+    try:
+        import personal_profile as pp
+
+        prof = pp.load_profile(env=env)
+        paths = prof.get("paths") if isinstance(prof, dict) else {}
+        if isinstance(paths, dict):
+            tpl = str(paths.get("templates_dir") or "").strip()
+            if tpl:
+                _push(Path(tpl).expanduser() / "当事人常用信息.md")
+            cdir = str(paths.get("cases_dir") or "").strip()
+            if cdir:
+                _push(Path(cdir).expanduser() / "通用模板" / "当事人常用信息.md")
+    except Exception:
+        pass
+    if env.get("LEGAL_PROFILE_DIR"):
+        _push(Path(env["LEGAL_PROFILE_DIR"]).expanduser() / "当事人常用信息.md")
+    ws = Path(env.get("ADVISOR_WORKSPACE") or Path(__file__).resolve().parent.parent.parent)
+    _push(ws / "private_profile" / "当事人常用信息.md")
+    if env.get("LEGAL_TEMPLATE_DIR"):
+        _push(Path(env["LEGAL_TEMPLATE_DIR"]).expanduser() / "当事人常用信息.md")
+    if env.get("LEGAL_CASES_DIR"):
+        _push(Path(env["LEGAL_CASES_DIR"]).expanduser() / "通用模板" / "当事人常用信息.md")
+    _push(Path.home() / "LegalCases/通用模板/当事人常用信息.md")
     return out
 
 
@@ -167,19 +261,56 @@ def _extract_postcode_from_profile_files() -> str:
     return ""
 
 
-def _find_default_id_proof_file() -> Path | None:
-    """Locate the owner's local ID proof file when payload omits an explicit identity image."""
+def _find_default_id_proof_file(env: Mapping[str, str] = os.environ) -> Path | None:
+    """Locate a trusted-root owner ID proof file for prepare() when materials omit an explicit identity image."""
+    import trusted_files as tf
+
+    cfg = _load_ysqgk_channel_config(env)
+    custom_names = cfg.get("id_proof_filenames")
+    names = tuple(str(x).strip() for x in custom_names if str(x).strip()) if isinstance(custom_names, list) else ()
+    names = names or _ID_PROOF_NAMES
+
+    search_dirs: list[Path] = []
     seen_dirs: set[Path] = set()
-    for cand in _ysqgk_profile_candidates():
-        parent = cand.parent
-        if parent in seen_dirs or not parent.is_dir():
-            continue
-        seen_dirs.add(parent)
-        for name in _ID_PROOF_NAMES:
+
+    def _add_dir(d: Path) -> None:
+        if d not in seen_dirs and d.is_dir():
+            seen_dirs.add(d)
+            search_dirs.append(d)
+
+    if env.get("LEGAL_TEMPLATE_DIR"):
+        _add_dir(Path(env["LEGAL_TEMPLATE_DIR"]).expanduser())
+    _add_dir(tf.cases_dir() / "通用模板")
+    for cand in _ysqgk_profile_candidates(env):
+        _add_dir(cand.parent)
+
+    for parent in search_dirs:
+        for name in names:
             fp = parent / name
-            if fp.is_file():
-                return fp
+            if not fp.is_file():
+                continue
+            try:
+                with tf.open_below(fp):
+                    return fp
+            except (OSError, ValueError):
+                continue
     return None
+
+
+def _validate_ysqgk_text_limits(form: Mapping[str, str], *, env: Mapping[str, str] = os.environ) -> list[str]:
+    """Check portal character limits so approved legal text is never silently truncated."""
+    limits = _ysqgk_limits(env)
+    errors: list[str] = []
+    info_name = str(form.get("information_name") or "")
+    doc_no = str(form.get("doc_no") or "")
+    desc = str(form.get("description") or "")
+    if len(info_name) > limits["max_title_chars"]:
+        errors.append(f"所需政府信息文件名称共 {len(info_name)} 字，超过平台上限（{limits['max_title_chars']} 字）")
+    if len(doc_no) > limits["max_doc_no_chars"]:
+        errors.append(f"文号共 {len(doc_no)} 字，超过平台上限（{limits['max_doc_no_chars']} 字）")
+    if len(desc) > limits["max_description_chars"]:
+        errors.append(f"所需政府信息内容描述共 {len(desc)} 字，超过平台上限（{limits['max_description_chars']} 字）")
+    return errors
 
 
 def _load_ysqgk_form_values(payload: dict[str, Any], env: Mapping[str, str] = os.environ) -> dict[str, str]:
@@ -224,7 +355,7 @@ def _load_ysqgk_form_values(payload: dict[str, Any], env: Mapping[str, str] = os
             fv.get("title"),
             payload.get("information_name"),
             payload.get("title"),
-            summary[:100],
+            summary,
         ),
         "doc_no": pick(fv.get("doc_no"), fv.get("business_license"), payload.get("doc_no")),
         "description": pick(
@@ -232,6 +363,7 @@ def _load_ysqgk_form_values(payload: dict[str, Any], env: Mapping[str, str] = os
             fv.get("content"),
             payload.get("description"),
             payload.get("body"),
+            payload.get("body_text"),
             body_file_text,
             summary,
         ),
@@ -240,41 +372,20 @@ def _load_ysqgk_form_values(payload: dict[str, Any], env: Mapping[str, str] = os
     }
 
 
-def _render_pdf_pages_to_jpg(pdf_path: Path, out_dir: Path, *, max_pages: int, file_idx: int = 0) -> list[str]:
-    """Render up to max_pages of a PDF into JPEG images for ysqgk image-only upload validation."""
-    if max_pages <= 0 or not pdf_path.is_file():
-        return []
+def _open_pdf_module():
     try:
         import pymupdf as pdf_mod
+        return pdf_mod
     except ImportError:
         try:
             import fitz as pdf_mod  # type: ignore[no-redef]
+            return pdf_mod
         except ImportError:
-            return []
-    out: list[str] = []
-    safe_stem = re.sub(r"[^A-Za-z0-9\u4e00-\u9fff_-]+", "_", pdf_path.stem)[:32] or "attachment"
-    try:
-        doc = pdf_mod.open(str(pdf_path))
-    except Exception:
-        return []
-    try:
-        for idx in range(min(len(doc), max_pages)):
-            pix = doc[idx].get_pixmap(dpi=150)
-            dest = out_dir / f"f{file_idx}_{safe_stem}_p{idx + 1}.jpg"
-            pix.save(str(dest))
-            try:
-                os.chmod(dest, 0o600)
-            except OSError:
-                pass
-            if dest.is_file():
-                out.append(str(dest))
-    finally:
-        doc.close()
-    return out
+            return None
 
 
-def _prepare_ysqgk_upload_images(payload: dict[str, Any], out_dir: Path, *, max_files: int = 5) -> list[str]:
-    """Collect up to 5 image files for #attachments, auto-converting PDFs and ensuring ID proof is present."""
+def _collect_ysqgk_approved_paths(payload: Mapping[str, Any]) -> list[Path]:
+    """Collect approved upload paths strictly from upload_map when present, else docs/attachments."""
     raw_paths: list[Path] = []
     seen: set[str] = set()
 
@@ -284,41 +395,133 @@ def _prepare_ysqgk_upload_images(payload: dict[str, Any], out_dir: Path, *, max_
             return
         p = Path(s).expanduser()
         key = str(p)
-        if key not in seen and p.is_file():
+        if key not in seen:
             seen.add(key)
             raw_paths.append(p)
 
     umap = payload.get("upload_map")
+    used_map = False
     if isinstance(umap, dict):
         for files in umap.values():
             if isinstance(files, list):
                 for fp in files:
+                    if str(fp or "").strip():
+                        used_map = True
+                        add_path(fp)
+    if not used_map:
+        for list_key in ("docs", "attachments"):
+            items = payload.get(list_key)
+            if isinstance(items, list):
+                for fp in items:
                     add_path(fp)
-    for list_key in ("docs", "attachments"):
-        items = payload.get(list_key)
-        if isinstance(items, list):
-            for fp in items:
-                add_path(fp)
+    return raw_paths
 
-    has_id_proof = any(
-        any(kw in p.name.lower() for kw in ("身份", "idcard", "id_card"))
-        for p in raw_paths
-    )
-    if not has_id_proof:
-        default_id = _find_default_id_proof_file()
-        if default_id is not None:
-            raw_paths.insert(0, default_id)
+
+def _count_ysqgk_upload_images(paths: list[Path]) -> tuple[int, list[str]]:
+    """Calculate exact image count after PDF rendering and report unreadable/unsupported files."""
+    total = 0
+    errors: list[str] = []
+    pdf_mod = None
+    for p in paths:
+        if not p.is_file():
+            errors.append(f"附件文件不存在：{p.name}")
+            continue
+        ext = p.suffix.lower()
+        if ext in _IMAGE_EXTS:
+            total += 1
+        elif ext == ".pdf":
+            if pdf_mod is None:
+                pdf_mod = _open_pdf_module()
+            if pdf_mod is None:
+                errors.append(f"当前环境缺少 PDF 转图依赖，无法转换附件：{p.name}")
+                continue
+            try:
+                doc = pdf_mod.open(str(p))
+            except Exception:
+                errors.append(f"无法读取 PDF 附件：{p.name}")
+                continue
+            try:
+                pages = len(doc)
+            finally:
+                doc.close()
+            if pages <= 0:
+                errors.append(f"PDF 附件无有效页面：{p.name}")
+            else:
+                total += pages
+        else:
+            errors.append(f"平台附件仅支持 jpg/jpeg/png/gif 图片或可转图 PDF，不支持：{p.name}")
+    return total, errors
+
+
+def _render_pdf_pages_to_jpg(pdf_path: Path, out_dir: Path, *, max_pages: int, file_idx: int = 0) -> tuple[list[str], str]:
+    """Render all pages of a PDF into JPEG images without truncating pages beyond max_pages."""
+    if max_pages <= 0 or not pdf_path.is_file():
+        return [], f"无法读取 PDF 附件：{pdf_path.name}"
+    pdf_mod = _open_pdf_module()
+    if pdf_mod is None:
+        return [], f"当前环境缺少 PDF 转图依赖，无法转换附件：{pdf_path.name}"
+    out: list[str] = []
+    safe_stem = re.sub(r"[^A-Za-z0-9\u4e00-\u9fff_-]+", "_", pdf_path.stem)[:32] or "attachment"
+    try:
+        doc = pdf_mod.open(str(pdf_path))
+    except Exception:
+        return [], f"无法读取 PDF 附件：{pdf_path.name}"
+    try:
+        if len(doc) > max_pages:
+            return [], f"PDF《{pdf_path.name}》共 {len(doc)} 页，超过剩余可用图片配额（{max_pages} 张）"
+        for idx in range(len(doc)):
+            pix = doc[idx].get_pixmap(dpi=150)
+            dest = out_dir / f"f{file_idx}_{safe_stem}_p{idx + 1}.jpg"
+            pix.save(str(dest))
+            try:
+                os.chmod(dest, 0o600)
+            except OSError:
+                pass
+            if not dest.is_file():
+                return [], f"PDF《{pdf_path.name}》第 {idx + 1} 页转图失败"
+            out.append(str(dest))
+    finally:
+        doc.close()
+    return out, ""
+
+
+def _prepare_ysqgk_upload_images(
+    payload: Mapping[str, Any],
+    out_dir: Path,
+    *,
+    max_files: int = _DEFAULT_MAX_UPLOAD_IMAGES,
+) -> tuple[list[str], str]:
+    """Convert approved upload files to image paths for #attachments without dropping pages or adding unapproved files."""
+    raw_paths = _collect_ysqgk_approved_paths(payload)
+    if not raw_paths:
+        return [], ""
+    total_images, count_errors = _count_ysqgk_upload_images(raw_paths)
+    if count_errors:
+        return [], "；".join(count_errors)
+    if total_images > max_files:
+        return (
+            [],
+            f"已批准附件共需上传 {total_images} 张图片，超过平台上限（最多 {max_files} 张），请精简附件页数后重新确认。",
+        )
 
     images: list[str] = []
     for file_idx, p in enumerate(raw_paths):
-        if len(images) >= max_files:
-            break
         ext = p.suffix.lower()
         if ext in _IMAGE_EXTS:
             images.append(str(p))
         elif ext == ".pdf":
-            images.extend(_render_pdf_pages_to_jpg(p, out_dir, max_pages=max_files - len(images), file_idx=file_idx))
-    return images[:max_files]
+            rendered, err = _render_pdf_pages_to_jpg(
+                p,
+                out_dir,
+                max_pages=max_files - len(images),
+                file_idx=file_idx,
+            )
+            if err:
+                return [], err
+            images.extend(rendered)
+    if len(images) != total_images:
+        return [], "部分附件转图失败，已中止上传以防遗漏材料。"
+    return images, ""
 
 
 def _format_ysqgk_date(value: Any) -> str:
@@ -423,7 +626,7 @@ class GdYsqgkAdapter(BaseChannelAdapter):
                 for x in (data.get("target_organ"), data.get("organ"), field_vals.get("target_organ"))
                 if str(x or "").strip()
             )
-            for organ_kw, mapped_id in KNOWN_YSQGK_UNIT_IDS:
+            for organ_kw, mapped_id in _ysqgk_unit_id_map(os.environ):
                 if organ_kw in organ_txt:
                     return f"https://ysqgk.gd.gov.cn/{mapped_id}/index"
             if env_url.startswith(("https://", "http://")):
@@ -961,6 +1164,40 @@ class GdYsqgkAdapter(BaseChannelAdapter):
             all_up = [str(p) for p in [*(payload.get("docs") or []), *(payload.get("attachments") or [])] if str(p).strip()]
             if all_up:
                 payload["upload_map"] = {"attachment_files": all_up}
+        if not payload.get("prefill_spec_json"):
+            cur_paths = _collect_ysqgk_approved_paths(payload)
+            has_id_proof = any(
+                any(kw in p.name.lower() for kw in ("身份", "idcard", "id_card"))
+                for p in cur_paths
+            )
+            if not has_id_proof:
+                default_id = _find_default_id_proof_file()
+                if default_id is not None:
+                    import approval_files as _af
+
+                    scope = _af._scope.get()
+                    pinned = scope.copy(str(default_id)) if scope else str(default_id)
+                    umap = {
+                        str(k): list(v)
+                        for k, v in (payload.get("upload_map") or {}).items()
+                        if isinstance(v, list)
+                    }
+                    umap["identity_proof"] = [pinned]
+                    payload["upload_map"] = umap
+
+            limit_errors = _validate_ysqgk_text_limits(_load_ysqgk_form_values(payload))
+            if limit_errors:
+                raise AdapterError("广东省政府信息公开预填失败：" + "；".join(limit_errors) + "，请精简后再预填。")
+            final_paths = _collect_ysqgk_approved_paths(payload)
+            if final_paths:
+                max_images = _ysqgk_limits()["max_images"]
+                total_images, img_errors = _count_ysqgk_upload_images(final_paths)
+                if img_errors:
+                    raise AdapterError("广东省政府信息公开预填失败：" + "；".join(img_errors))
+                if total_images > max_images:
+                    raise AdapterError(
+                        f"广东省政府信息公开预填失败：待上传附件共需 {total_images} 张图片，超过平台上限（最多 {max_images} 张），请精简页数后再预填。"
+                    )
         gate_report = self._run_gate_check(payload)
         if not gate_report["passed"]:
             raise AdapterError("硬门禁拦截，拒绝生成信息公开待批单：\n- " + "\n- ".join(gate_report["errors"]))
@@ -1015,6 +1252,15 @@ class GdYsqgkAdapter(BaseChannelAdapter):
                 "status": "NEEDS_USER_INPUT",
                 "note": "申请表必填实名信息或公开文件名称缺失/格式有误（确认尚未提交）：" + "、".join(missing),
             }
+        limit_errors = _validate_ysqgk_text_limits(form, env=env)
+        if limit_errors:
+            return {
+                "ok": False,
+                "confirmed": False,
+                "not_submitted": True,
+                "status": "NEEDS_USER_INPUT",
+                "note": "申请内容超过平台字数上限（确认尚未提交）：" + "；".join(limit_errors) + "，请精简正文并重新确认后再提交。",
+            }
 
         def _fill(sel: str, value: str) -> None:
             loc = page.locator(sel).first
@@ -1034,11 +1280,11 @@ class GdYsqgkAdapter(BaseChannelAdapter):
         except Exception:
             pass
         _fill("#email", form["email"])
-        _fill("#information_name", form["information_name"][:200])
+        _fill("#information_name", form["information_name"])
         if form["doc_no"]:
-            _fill("#business_license", form["doc_no"][:100])
+            _fill("#business_license", form["doc_no"])
         if form["description"]:
-            _fill("#content", form["description"][:4000])
+            _fill("#content", form["description"])
 
         for radio_name, want in (
             ("way_of_providing", form["way_of_providing"]),
@@ -1057,14 +1303,23 @@ class GdYsqgkAdapter(BaseChannelAdapter):
                 os.chmod(tmp_dir, 0o700)
             except OSError:
                 pass
-            image_paths = _prepare_ysqgk_upload_images(payload, tmp_dir, max_files=5)
+            max_images = _ysqgk_limits(env)["max_images"]
+            image_paths, img_err = _prepare_ysqgk_upload_images(payload, tmp_dir, max_files=max_images)
+            if img_err:
+                return {
+                    "ok": False,
+                    "confirmed": False,
+                    "not_submitted": True,
+                    "status": "NEEDS_USER_INPUT",
+                    "note": f"附件校验未通过（确认尚未提交）：{img_err}",
+                }
             if not image_paths:
                 return {
                     "ok": False,
                     "confirmed": False,
                     "not_submitted": True,
                     "status": "NEEDS_USER_INPUT",
-                    "note": "未找到可上传的身份证明图片文件（仅支持 jpg/png/gif 或可转图 PDF，确认尚未提交）。",
+                    "note": "审批单中未包含可上传的身份证明图片附件（确认尚未提交），请先重新预填确认后再提交。",
                 }
             file_inp = page.locator("#attachments, input[type='file']").first
             if file_inp.count() <= 0:

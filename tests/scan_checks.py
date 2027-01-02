@@ -1005,3 +1005,100 @@ def site_down_checks(check, root):
           and res_err.get("status") == "NEEDS_USER_INPUT" and res_err.get("not_submitted") is True
           and res_unk.get("status") == "SUBMISSION_UNKNOWN" and not res_unk.get("confirmed"),
           (res_ok, res_err, res_unk))
+
+    # Config-driven unit_ids (personal overlay + env JSON), prepare()-pinned ID proof (never added during commit),
+    # and strict pre-submit rejection of >5 images or >4000-char body (zero silent truncation).
+    import approval_store as aps_mod
+    from adapters.base import AdapterError as _AdErr
+
+    custom_dir = root / "ysqgk_custom_overlay"
+    custom_dir.mkdir(parents=True, exist_ok=True)
+    (custom_dir / "channels.local.json").write_text(
+        json.dumps({"channels": {"gd_ysqgk": {"unit_ids": {"深圳市政务服务和数据管理局": "755001"}}}}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    with patch.dict(os.environ, {"LEGAL_ADVISOR_CUSTOM_DIR": str(custom_dir), "GD_YSQGK_UNIT_MAP_JSON": json.dumps({"佛山市公安局": "757019"}, ensure_ascii=False)}):
+        u_overlay = ysq_q._resolve_portal_url({"portal_mode": "apply", "target_organ": "深圳市政务服务和数据管理局"})
+        u_env_map = ysq_q._resolve_portal_url({"portal_mode": "apply", "target_organ": "佛山市公安局"})
+
+    cases_tmp = root / "ysqgk_cases"
+    tpl_dir = cases_tmp / "通用模板"
+    tpl_dir.mkdir(parents=True, exist_ok=True)
+    id_img = tpl_dir / "申请人身份证明材料.jpg"
+    id_img.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9")
+    app_imgs = []
+    for idx in range(6):
+        p = cases_tmp / f"attach_{idx}.jpg"
+        p.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9")
+        app_imgs.append(p)
+    ap_store = aps_mod.ApprovalStore(root / "ysqgk_approvals")
+    ysq_prep = GdYsqgkAdapter(approval_store=ap_store, session_mgr=mgr)
+    with patch.dict(os.environ, {"LEGAL_CASES_DIR": str(cases_tmp)}):
+        prep_ok = ysq_prep.prepare({
+            "target_organ": "广州市公安局",
+            "summary": "申请公开现行有效工作规范",
+            "docs": [str(app_imgs[0])],
+        })
+        rec_prep = ap_store.get(prep_ok["approval_id"])
+        prep_umap = (rec_prep.get("payload") or {}).get("upload_map") or {}
+        commit_imgs, commit_err = gd_ysqgk._prepare_ysqgk_upload_images(
+            {"upload_map": {"attachment_files": [str(app_imgs[0])]}},
+            root / "ysqgk_tmp_out",
+            max_files=5,
+        )
+        over_imgs, over_err = gd_ysqgk._prepare_ysqgk_upload_images(
+            {"upload_map": {"attachment_files": [str(p) for p in app_imgs]}},
+            root / "ysqgk_tmp_out",
+            max_files=5,
+        )
+        prep_over_imgs_err = ""
+        try:
+            ysq_prep.prepare({
+                "target_organ": "广州市公安局",
+                "summary": "申请公开现行有效工作规范",
+                "docs": [str(p) for p in app_imgs[:5]],
+            })
+        except _AdErr as exc:
+            prep_over_imgs_err = str(exc)
+        prep_long_body_err = ""
+        try:
+            ysq_prep.prepare({
+                "target_organ": "广州市公安局",
+                "summary": "申请公开现行有效工作规范",
+                "description": "规" * 4001,
+                "docs": [str(app_imgs[0])],
+            })
+        except _AdErr as exc:
+            prep_long_body_err = str(exc)
+
+    res_long_body = ysq_q._submit_native_ysqgk_apply_form(
+        MagicMock(),
+        approval_id="apr_long_body",
+        payload={
+            "target_organ": "广州市公安局",
+            "summary": "申请公开现行有效工作规范",
+            "field_values": {
+                "name": "张三",
+                "idcard": "44010119900101001X",
+                "postcode": "510000",
+                "address": "广东省广州市越秀区示例路1号",
+                "phone": "13800138000",
+                "email": "sample@example.com",
+                "information_name": "工作规范",
+                "description": "规" * 4001,
+            },
+            "upload_map": {"attachment_files": [str(sample_jpg)]},
+        },
+        target_url="https://ysqgk.gd.gov.cn/200019/apply?type=1",
+    )
+    check("gd_ysqgk supports config-driven unit_ids, pins default ID proof in prepare() only, and rejects excess images or >4000-char body",
+          u_overlay == "https://ysqgk.gd.gov.cn/755001/index"
+          and u_env_map == "https://ysqgk.gd.gov.cn/757019/index"
+          and [Path(x).name for x in prep_umap.get("identity_proof", [])] == ["申请人身份证明材料.jpg"]
+          and commit_err == "" and commit_imgs == [str(app_imgs[0])]
+          and over_imgs == [] and "超过平台上限" in over_err
+          and "超过平台上限" in prep_over_imgs_err
+          and "超过平台上限" in prep_long_body_err
+          and res_long_body.get("status") == "NEEDS_USER_INPUT" and res_long_body.get("not_submitted") is True
+          and "超过平台字数上限" in str(res_long_body.get("note") or ""),
+          (u_overlay, u_env_map, prep_umap, commit_imgs, over_err, prep_over_imgs_err, prep_long_body_err, res_long_body))
