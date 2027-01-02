@@ -1204,9 +1204,19 @@ class GdYsqgkAdapter(BaseChannelAdapter):
                     umap["identity_proof"] = [pinned]
                     payload["upload_map"] = umap
 
-            limit_errors = _validate_ysqgk_text_limits(_load_ysqgk_form_values(payload))
+            form_vals = _load_ysqgk_form_values(payload)
+            limit_errors = _validate_ysqgk_text_limits(form_vals)
             if limit_errors:
                 raise AdapterError("广东省政府信息公开预填失败：" + "；".join(limit_errors) + "，请精简后再预填。")
+            norm_fv = dict(payload.get("field_values") or {}) if isinstance(payload.get("field_values"), dict) else {}
+            if form_vals["information_name"]:
+                norm_fv["information_name"] = form_vals["information_name"]
+            if form_vals["doc_no"]:
+                norm_fv["doc_no"] = form_vals["doc_no"]
+            if form_vals["description"]:
+                norm_fv["description"] = form_vals["description"]
+            if norm_fv:
+                payload["field_values"] = norm_fv
             final_paths = _collect_ysqgk_approved_paths(payload)
             if final_paths:
                 max_images = _ysqgk_limits()["max_images"]
@@ -1690,11 +1700,6 @@ class GdYsqgkAdapter(BaseChannelAdapter):
 
     def _commit_live_ysqgk_submission(self, approval_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Execute live government information disclosure submission (native apply?type=1 form with WebAgent fallback)."""
-        import auth_challenge as ac
-        import web_agent_runner as war
-        from playwright.sync_api import sync_playwright
-        from submission_evidence import checked_execution
-
         organ = str(payload.get("target_organ") or payload.get("organ") or "").strip()
         summary = str(payload.get("summary") or "").strip()
         agent_goal = str(payload.get("agent_goal") or "").strip() or self._default_ysqgk_agent_goal(organ, summary)
@@ -1711,6 +1716,11 @@ class GdYsqgkAdapter(BaseChannelAdapter):
                     "或在 channels.local.json / GD_YSQGK_UNIT_MAP_JSON 中配置该机关映射后重试。"
                 ),
             }
+        import auth_challenge as ac
+        import web_agent_runner as war
+        from playwright.sync_api import sync_playwright
+        from submission_evidence import checked_execution
+
         target_url = _to_apply_form_url(resolved_entry)
         field_values = {str(k): str(v) for k, v in (payload.get("field_values") or {}).items()}
         if organ and "target_organ" not in field_values:

@@ -1070,6 +1070,17 @@ def site_down_checks(check, root):
             })
         except _AdErr as exc:
             prep_long_body_err = str(exc)
+        prep_forbid_phone_err = ""
+        try:
+            ysq_prep.prepare({
+                "target_organ": "广州市公安局",
+                "summary": "申请公开现行有效工作规范",
+                "description": "请勿致电 13800138000，请书面答复。",
+                "forbid_phones": ["13800138000"],
+                "docs": [str(app_imgs[0])],
+            })
+        except _AdErr as exc:
+            prep_forbid_phone_err = str(exc)
 
     res_long_body = ysq_q._submit_native_ysqgk_apply_form(
         MagicMock(),
@@ -1099,9 +1110,10 @@ def site_down_checks(check, root):
           and over_imgs == [] and "超过平台上限" in over_err
           and "超过平台上限" in prep_over_imgs_err
           and "超过平台上限" in prep_long_body_err
+          and "硬门禁拦截" in prep_forbid_phone_err
           and res_long_body.get("status") == "NEEDS_USER_INPUT" and res_long_body.get("not_submitted") is True
           and "超过平台字数上限" in str(res_long_body.get("note") or ""),
-          (u_overlay, u_env_map, prep_umap, commit_imgs, over_err, prep_over_imgs_err, prep_long_body_err, res_long_body))
+          (u_overlay, u_env_map, prep_umap, commit_imgs, over_err, prep_over_imgs_err, prep_long_body_err, prep_forbid_phone_err, res_long_body))
 
     # Unmapped target_organ refuses native fallback to 200001, and mismatched hidden unit_id aborts pre-submit.
     res_unmapped = ysq_q._commit_live_ysqgk_submission(
