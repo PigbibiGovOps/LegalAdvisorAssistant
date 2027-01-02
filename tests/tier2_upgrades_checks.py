@@ -254,12 +254,17 @@ def _check_t2u_petition_review(tmp: Path, pol: dict, check) -> None:
             channel="petition", target_label="示例市政府", summary="依法申请信访复查",
             payload={
                 "case_id": "case-t2-001", "action_class": "petition_review",
-                "target_organ": "示例市政府", "summary": "依据信访工作条例第三十五条提起信访复查申请",
+                "record_id": "rec-orig-001", "target_organ": "示例市政府",
+                "summary": "依据信访工作条例第三十五条提起信访复查申请",
             },
             gate_report=_GATE_OK,
         )
         ok_day, _ = autopol.evaluate(rec_pet, st, pol, now=_DAY_TIME)
         ok_night, why_night = autopol.evaluate(rec_pet, st, pol, now=_NIGHT_TIME)
+        ok_noref, _ = _eval_new(st, pol, "petition", "示例市政府", "缺少原记录号的信访复查", {
+            "case_id": "case-t2-001", "action_class": "petition_review",
+            "target_organ": "示例市政府", "summary": "依法申请信访复查",
+        }, now=_NIGHT_TIME)
         ok_nat, _ = _eval_new(st, pol, "petition_national", "示例省政府", "信访复查申请", {
             "case_id": "case-t2-001", "action_class": "petition_review",
             "target_organ": "示例省政府", "summary": "依法申请信访复查",
@@ -270,17 +275,18 @@ def _check_t2u_petition_review(tmp: Path, pol: dict, check) -> None:
             "subject": "关于不服处理意见书的信访复查申请", "body": "现依法申请信访复查。",
         })
         ok_recheck, why_recheck = _eval_new(st, pol, "petition", "示例省政府", "依法申请信访复核", {
-            "case_id": "case-t2-001", "action_class": "petition_review",
+            "case_id": "case-t2-001", "action_class": "petition_review", "record_id": "rec-orig-002",
             "target_organ": "示例省政府", "summary": "依法提交信访复核申请",
         }, now=_NIGHT_TIME)
         ok_unlinked, _ = _eval_new(st, pol, "petition", "示例市政府", "未建档信访复查申请", {
-            "action_class": "petition_review", "target_organ": "示例市政府", "summary": "信访复查申请",
+            "action_class": "petition_review", "record_id": "rec-orig-003",
+            "target_organ": "示例市政府", "summary": "信访复查申请",
         }, now=_NIGHT_TIME)
     passed = (
-        ok_day is False and ok_night is True and ok_nat is True and ok_mail is True
+        ok_day is False and ok_night is True and ok_noref is False and ok_nat is True and ok_mail is True
         and ok_recheck is False and "信访复核" in why_recheck and ok_unlinked is False
     )
-    check("T2U-6 已建档在办案信访复查(petition夜间/国家信访/沃邮箱)放行，白天配额/终局信访复核/未建档一律拦截", passed, f"night={ok_night}({why_night})")
+    check("T2U-6 已建档在办案信访复查(petition夜间含原编号/国家信访/沃邮箱)放行，白天配额/缺原编号/终局信访复核/未建档一律拦截", passed, f"night={ok_night}({why_night})")
 
 
 def _run_ops(*argv: str):
@@ -330,6 +336,78 @@ def _check_t2u_brokered_ops(tmp: Path, pol: dict, check) -> None:
     check("T2U-7 隔离模式prepare-web(12309)与prepare(court_online阅卷)打通Tier-2静默闭环，含抗诉则降级PENDING等4位码", passed, f"ok={out_ok.get('status')} bad={out_bad.get('status')} dos={out_dos.get('status')}")
 
 
+def _check_t2u_petition_exec_and_dedup(tmp: Path, pol: dict, check) -> None:
+    import adapters.petition_eval as pe
+    import business_content as bc
+    import submission_content as sc
+
+    st = aps.ApprovalStore(tmp / "t2u_b5_exec")
+    pet_ad = ca.PetitionAdapter(approval_store=st, region="guangdong")
+    p1 = pet_ad.prepare({
+        "case_id": "case-t2-001", "action_class": "petition_evaluate",
+        "target_organ": "示例市某局", "record_id": "rec-dedup-001",
+        "rating": "不满意", "summary": "空白办结未出具书面处理意见书",
+    })
+    p2 = pet_ad.prepare({
+        "case_id": "case-t2-001", "action_class": "petition_evaluate",
+        "target_organ": "示例市某局", "record_id": "rec-dedup-002",
+        "rating": "不满意", "summary": "空白办结未出具书面处理意见书",
+    })
+    r1, r2 = st.get(p1["approval_id"]), st.get(p2["approval_id"])
+    st.mark_submitted(p1["approval_id"], {"confirmed": True, "receipt_no": "EVAL-rec-dedup-001"})
+    dedup_distinct = (
+        sc.dispatch_key(r1) != sc.dispatch_key(r2)
+        and bc.business_fields("petition", r1["payload"], r1["target_label"], r1["summary"])
+        != bc.business_fields("petition", r2["payload"], r2["target_label"], r2["summary"])
+    )
+    bc.refuse_duplicate(st, r2, now=1800000000)
+
+    class _FakePage:
+        def __init__(self, url: str, body: str):
+            self.url = url
+            self._body = body
+
+        def inner_text(self, _sel: str) -> str:
+            return self._body
+
+    raw_runner = {"ok": False, "confirmed": False, "status": "SUBMISSION_UNKNOWN", "trajectory": [{"is_final_submit": True, "ok": True}]}
+    v_ok = pe._verify_eval_outcome(
+        _FakePage("https://wsxf.gdwsxf.gd.gov.cn/web/detail?id=rec-eval-99", "编号：rec-eval-99 评价成功 评价结果：不满意"),
+        raw_runner, "编号：rec-eval-99 待评价", [], ref_no="rec-eval-99", rid="rec-eval-99", rating="不满意",
+    )
+    v_bad_rec = pe._verify_eval_outcome(
+        _FakePage("https://wsxf.gdwsxf.gd.gov.cn/web/detail?id=other", "编号：rec-other 评价成功 评价结果：不满意"),
+        raw_runner, "待评价", [], ref_no="rec-eval-99", rid="rec-eval-99", rating="不满意",
+    )
+    v_bad_rate = pe._verify_eval_outcome(
+        _FakePage("https://wsxf.gdwsxf.gd.gov.cn/web/detail?id=rec-eval-99", "编号：rec-eval-99 评价成功 评价结果：满意"),
+        raw_runner, "待评价", [], ref_no="rec-eval-99", rid="rec-eval-99", rating="不满意",
+    )
+    rev_prep = pet_ad.prepare({
+        "case_id": "case-t2-001", "action_class": "petition_review",
+        "record_id": "rec-rev-001", "target_organ": "示例市政府", "summary": "依法申请信访复查",
+    })
+    rev_calls: list[str] = []
+    with (
+        mock.patch.object(pe, "commit_live_petition_review", side_effect=lambda *a, **kw: rev_calls.append("review") or {"confirmed": True, "receipt_no": "FC20270102001"}),
+        mock.patch.object(pet_ad, "_verified_submission", side_effect=AssertionError("must not route petition_review to new-complaint flow")),
+    ):
+        rev_res = pe.dispatch_petition_commit(
+            pet_ad, st.get(rev_prep["approval_id"])["payload"], None,
+            approval_id=rev_prep["approval_id"], browser_fn=lambda *a, **kw: None, sm_mod=None, error_cls=RuntimeError,
+        )
+    bad_url_rec = pe._format_review_receipt(
+        pet_ad, {"confirmed": True, "receipt_no": "GD20270102009"}, "rec-rev-001", "示例市政府",
+        "https://wsxf.gdwsxf.gd.gov.cn/web/detail?id=rec-rev-001", "https://wsxf.gdwsxf.gd.gov.cn/web/complaint",
+    )
+    passed = (
+        dedup_distinct and v_ok["confirmed"] is True and v_ok["receipt_no"] == "EVAL-rec-eval-99"
+        and v_bad_rec["confirmed"] is False and v_bad_rate["confirmed"] is False
+        and rev_calls == ["review"] and rev_res.get("confirmed") is True and bad_url_rec["confirmed"] is False
+    )
+    check("T2U-8 评价按原记录去重且无新信访码仍按记录与等级核验确认，信访复查强制走专用复查执行器且拒绝普通投诉页", passed, f"rev={rev_calls} v_ok={v_ok['confirmed']}")
+
+
 def run(tmp: Path, check) -> None:
     pol = _full_tier2_policy()
     _check_t2u_12309(tmp, pol, check)
@@ -339,3 +417,4 @@ def run(tmp: Path, check) -> None:
     _check_t2u_route_mail(tmp, pol, check)
     _check_t2u_petition_review(tmp, pol, check)
     _check_t2u_brokered_ops(tmp, pol, check)
+    _check_t2u_petition_exec_and_dedup(tmp, pol, check)

@@ -1073,7 +1073,7 @@ class PetitionAdapter(BaseChannelAdapter):
             )
 
         preview_shot = str(payload.get("preview_screenshot") or "")
-        if not is_evaluate and payload.get("live_prefill") and self.is_guangdong_unified_portal:
+        if not is_evaluate and not pe.is_review_payload(payload) and payload.get("live_prefill") and self.is_guangdong_unified_portal:
             pre_res = self._fill_guangdong_petition_form(enriched_payload, do_submit=False)
             preview_shot = str(pre_res.get("preview_screenshot") or preview_shot)
 

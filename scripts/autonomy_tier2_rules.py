@@ -173,6 +173,8 @@ def _eval_petition_review_portal(
         return False, "未通过硬门禁校验"
     if not str(payload.get("target_organ") or payload.get("organ_name") or "").strip():
         return False, "信访复查须明确原处理机关的上一级复查机关"
+    if not str(payload.get("record_id") or payload.get("petition_no") or payload.get("query_code") or "").strip():
+        return False, "网上信访平台复查须明确原信访记录编号（record_id/petition_no/query_code）"
     hh, mm = parse_hhmm(str(policy.get("petition_evening_after") or "20:30"))
     if (now_dt.hour, now_dt.minute) < (hh, mm):
         return False, f"晚间配额投放仅在 {hh:02d}:{mm:02d} 后允许，白天保留给委托人优先使用"
