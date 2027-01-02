@@ -120,24 +120,15 @@ def extract_task_qualifier(text: str, *, max_len: int = 18) -> str:
     cleaned = re.sub(r"https?://\S+", "", candidate)
     cleaned = re.sub(r"\b[a-zA-Z_]+=[a-zA-Z0-9_./:-]+", "", cleaned)
     cleaned = re.sub(r"\d{7,}", "", cleaned)
-    clauses = [c.strip(" ，,、：:；;“”\"'「」") for c in re.split(r"[。！？!?；;\n]", cleaned)]
-    picked = ""
-    for clause in clauses[:4]:
-        if not clause or _GENERIC_BARE_REQUEST_RE.fullmatch(clause):
-            continue
-        stripped = _POLITE_PREFIX_RE.sub("", clause).strip(" ，,、：:；;")
-        if not stripped or _GENERIC_BARE_REQUEST_RE.fullmatch(stripped):
-            continue
-        if not _SPECIFIC_MATTER_CUE_RE.search(stripped):
-            continue
-        stripped = re.sub(r"^(?:关于|针对|把|将|给)\s*", "", stripped).strip()
-        if len(re.findall(r"[\u4e00-\u9fff]", stripped)) < 3:
-            continue
-        picked = stripped
-        break
-    if not picked:
-        return ""
-    return _truncate_preserving_docket(picked, max_len)
+    import ux_guards
+    picked = ux_guards.pick_matter_clause(
+        cleaned,
+        polite_re=_POLITE_PREFIX_RE,
+        generic_re=_GENERIC_BARE_REQUEST_RE,
+        cue_re=_SPECIFIC_MATTER_CUE_RE,
+        docket_re=_DOCKET_RE,
+    )
+    return _truncate_preserving_docket(picked, max_len) if picked else ""
 
 
 def extract_task_qualifiers(text: str, *, max_items: int = 3, max_len: int = 16) -> list[str]:
