@@ -74,7 +74,7 @@ CHANNEL_SMS_DEFAULTS: dict[str, dict[str, Any]] = {
         ),
     },
     "gd_ysqgk": {
-        "preset": "gd-ysqgk-login",
+        "preset": "guangdong-sso-auth",
         "keywords": (
             "信息公开",
             "依申请公开",
