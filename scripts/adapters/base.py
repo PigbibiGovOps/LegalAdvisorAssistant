@@ -322,7 +322,7 @@ def gate_inputs_context(channel: str, payload: dict[str, Any]):
             if btxt:
                 inline_parts.append(btxt)
     if not has_draft_doc:
-        for key in ("body_text", "body", "fact_content"):
+        for key in ("body_text", "body", "fact_content", "information_name", "doc_no", "description"):
             val = str(payload.get(key) or "").strip()
             if val and val not in inline_parts:
                 inline_parts.append(val)

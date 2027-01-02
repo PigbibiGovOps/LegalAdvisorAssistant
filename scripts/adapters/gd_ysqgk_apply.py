@@ -22,6 +22,7 @@ from .gd_ysqgk_config import (
     IDCARD_RE,
     PHONE_RE,
     POSTCODE_RE,
+    build_ysqgk_web_agent_inputs,
     load_ysqgk_form_values,
     prepare_ysqgk_upload_images,
     to_apply_form_url,
@@ -501,12 +502,7 @@ def _run_web_agent_fallback(
 
     organ = str(payload.get("target_organ") or payload.get("organ") or "").strip()
     summary = str(payload.get("summary") or "").strip()
-    field_values = {str(k): str(v) for k, v in (payload.get("field_values") or {}).items()}
-    if organ:
-        field_values.setdefault("target_organ", organ)
-    if summary:
-        field_values.setdefault("summary", summary)
-    upload_map = {str(k): [str(p) for p in v] for k, v in (payload.get("upload_map") or {}).items() if isinstance(v, list)}
+    field_values, upload_map = build_ysqgk_web_agent_inputs(payload, organ, summary, env)
     send_photo, send_text = _optional_tg_notifiers(env)
     runner = war.WebAgentRunner(
         session_mgr=adapter.sessions,

@@ -484,9 +484,14 @@ def _pin_default_id_proof(payload: dict[str, Any], env: Mapping[str, str]) -> No
 
     scope = _af._scope.get()
     pinned = scope.copy(str(default_id)) if scope else str(default_id)
-    umap = {str(k): list(v) for k, v in (payload.get("upload_map") or {}).items() if isinstance(v, list)}
-    umap["identity_proof"] = [pinned]
-    payload["upload_map"] = umap
+    if isinstance(payload.get("upload_map"), Mapping) and payload.get("upload_map"):
+        umap = {str(k): list(v) for k, v in payload["upload_map"].items() if isinstance(v, list)}
+        umap["identity_proof"] = [pinned]
+        payload["upload_map"] = umap
+    else:
+        atts = [str(p) for p in (payload.get("attachments") or []) if str(p).strip()]
+        atts.append(pinned)
+        payload["attachments"] = atts
 
 
 def prepare_ysqgk_payload(payload: dict[str, Any], *, env: Mapping[str, str] = os.environ) -> None:
@@ -498,12 +503,16 @@ def prepare_ysqgk_payload(payload: dict[str, Any], *, env: Mapping[str, str] = o
     limit_errors = validate_ysqgk_text_limits(form_vals, env=env)
     if limit_errors:
         raise AdapterError("广东省政府信息公开预填失败：" + "；".join(limit_errors) + "，请精简后再预填。")
-    norm_fv = dict(payload.get("field_values") or {}) if isinstance(payload.get("field_values"), dict) else {}
-    for key in ("information_name", "doc_no", "description"):
-        if form_vals[key]:
-            norm_fv[key] = form_vals[key]
-    if norm_fv:
+    if isinstance(payload.get("field_values"), Mapping):
+        norm_fv = dict(payload["field_values"])
+        for key in ("information_name", "doc_no", "description"):
+            if form_vals[key]:
+                norm_fv[key] = form_vals[key]
         payload["field_values"] = norm_fv
+    else:
+        for key in ("information_name", "doc_no", "description"):
+            if form_vals[key]:
+                payload[key] = form_vals[key]
     final_paths = collect_ysqgk_approved_paths(payload)
     if not final_paths:
         return
@@ -515,3 +524,30 @@ def prepare_ysqgk_payload(payload: dict[str, Any], *, env: Mapping[str, str] = o
         raise AdapterError(
             f"广东省政府信息公开预填失败：待上传附件共需 {total_images} 张图片，超过平台上限（最多 {max_images} 张），请精简页数后再预填。"
         )
+
+
+def build_ysqgk_web_agent_inputs(
+    payload: Mapping[str, Any],
+    organ: str,
+    summary: str,
+    env: Mapping[str, str],
+) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """Synthesize WebAgentRunner field_values and upload_map from reviewed business payload."""
+    form_vals = load_ysqgk_form_values(payload, env=env)
+    field_values = {
+        k: form_vals[k]
+        for k in ("information_name", "doc_no", "description", "way_of_providing", "way_of_retrieving")
+        if form_vals.get(k)
+    }
+    field_values.update({str(k): str(v) for k, v in (payload.get("field_values") or {}).items()})
+    if organ:
+        field_values.setdefault("target_organ", organ)
+    if summary:
+        field_values.setdefault("summary", summary)
+    raw_umap = payload.get("upload_map") or {}
+    upload_map = {str(k): [str(p) for p in v] for k, v in raw_umap.items() if isinstance(v, list)}
+    if not upload_map:
+        approved_paths = [str(p) for p in collect_ysqgk_approved_paths(payload)]
+        if approved_paths:
+            upload_map = {"attachment_files": approved_paths}
+    return field_values, upload_map
