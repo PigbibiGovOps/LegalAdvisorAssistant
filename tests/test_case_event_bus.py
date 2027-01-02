@@ -826,6 +826,106 @@ def run_tests() -> None:
             and not sub_fail._recent_portal_triggers,
             f"brief={brief_clean!r} held={held_cards!r} res_held={srs_res_held} res_fail={srs_res_fail}",
         )
+
+        # Archive DB exact matching: unique work-order match, multi-case subject disambiguation, and ID-card guard.
+        import sqlite3
+        import case_event_matching as cem_mod
+        import quiet_messages as qm_mod
+        import watch_progress as wp_mod
+        db_path = tmp / "case_search_match.db"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("CREATE TABLE docs (path TEXT, rel_path TEXT, case_dir TEXT, filename TEXT, text TEXT)")
+        conn.executemany(
+            "INSERT INTO docs (path, rel_path, case_dir, filename, text) VALUES (?, ?, ?, ?, ?)",
+            [
+                ("/cases/a.md", "再审监督/（2025）示例终2005号/a.md", "再审监督/（2025）示例终2005号", "a.md",
+                 "工单0199052111330284401 涉省厅警务督察总队投诉及再审材料"),
+                ("/cases/b.md", "行政诉讼/（2026）示例行初9001号/b.md", "行政诉讼/（2026）示例行初9001号", "b.md",
+                 "工单0199052111330284401 政府信息公开起诉状"),
+                ("/cases/c.md", "行政诉讼/（2026）示例行初9002号/c.md", "行政诉讼/（2026）示例行初9002号", "c.md",
+                 "工单0199052111330284401 与唯一工单0199099988887777666 及长号0199088877776666555123"),
+                ("/cases/d.md", "行政诉讼/（2026）示例行初9002号/id.md", "行政诉讼/（2026）示例行初9002号", "id.md",
+                 "身份证440106199001011234"),
+            ],
+        )
+        conn.commit()
+        conn.close()
+        mock_cases = [
+            {"case_id": "ledger-reexam", "stage": "active", "title": "再审监督 · （2025）示例终2005号",
+             "case_refs": {"ledger_dir": "再审监督/（2025）示例终2005号"}, "events": []},
+            {"case_id": "lit-9001", "stage": "active", "title": "行政诉讼 · （2026）示例行初9001号",
+             "case_refs": {"ledger_dir": "行政诉讼/（2026）示例行初9001号"}, "events": []},
+            {"case_id": "lit-9002", "stage": "active", "title": "行政诉讼 · （2026）示例行初9002号",
+             "case_refs": {"ledger_dir": "行政诉讼/（2026）示例行初9002号"}, "events": []},
+        ]
+        with patch.dict(os.environ, {"CASE_SEARCH_DB": str(db_path)}):
+            m_unique = cem_mod.match_case(mock_cases, "WT202601010001", "反映工单0199099988887777666处理结果", "")
+            m_disamb = cem_mod.match_case(
+                mock_cases,
+                "WT202601010002",
+                "示例市公安局 【请转示例省公安厅警务督察总队】 涉及12345工单0199052111330284401核查问题",
+                "",
+            )
+            m_ambig = cem_mod.match_case(mock_cases, "WT202601010003", "仅提及工单0199052111330284401无特定机关", "")
+            m_id_guard = cem_mod.match_case(mock_cases, "WT202601010004", "当事人身份证440106199001011234来信", "")
+            m_prefix_guard = cem_mod.match_case(mock_cases, "WT202601010005", "反映工单0199088877776666555处理结果", "")
+        check(
+            "Archive DB exact match resolves unique and subject-disambiguated work orders while blocking ID cards and prefix collisions",
+            m_unique == ("lit-9002", "exact")
+            and m_disamb == ("ledger-reexam", "exact")
+            and m_ambig == (None, None)
+            and m_id_guard == (None, None)
+            and m_prefix_guard == (None, None),
+            f"unique={m_unique} disamb={m_disamb} ambig={m_ambig} id_guard={m_id_guard} prefix_guard={m_prefix_guard}",
+        )
+
+        # Petition event preserves full notice_text, and triage question cleans routing titles & reply gists.
+        long_notice = (
+            "张三：本机关于2026年12月16日收到您向示例网上信访投诉平台反映的事项。"
+            "现回复如下：1.关于12345工单0199052111330284401核查问题。"
+            "经核查，当时承办工作人员未能留存回复您的证明材料，已责令落实整改。"
+        )
+        pet_evs = ceb._build_events_from_watch(
+            petition_alerts=[{
+                "tag": "信访收到单位实质答复（请确认有无异议）",
+                "organ": "示例市公安局",
+                "subject": "【请转示例省公安厅警务督察总队】",
+                "closure": "reply",
+                "case_ref": "WT202601010002",
+                "reply_date": "2026-12-31",
+                "notice_text": long_notice,
+                "summary": f"示例市公安局有了答复，{long_notice[:100]}。请看看有无异议，需要复查/复核的话告诉我。",
+            }]
+        )
+        triage_q = wp_mod.question([{
+            **pet_evs[0],
+            "event_date": "2026-12-31",
+            "due_date": "2027-01-29",
+            "deadline": {"name": "30日内复查", "due": "2027-01-31"},
+        }])
+        clipped_q = wp_mod.question([{
+            "source": "petition",
+            "event_type": "petition_substantive_reply",
+            "organ": "示例市公安局",
+            "subject": "【请转示例省公安厅警务督察总队】",
+            "raw_summary": "示例市公安局有了答复，张三：本机关于2026年12月16日收到您向示例网上信访平台反映的",
+            "summary": "收到答复",
+            "event_date": "2026-12-31",
+        }])
+        check(
+            "Petition event keeps full notice_text and triage copy uses parenthetical routing title and clean substantive gist",
+            "0199052111330284401" in pet_evs[0]["text_blob"]
+            and pet_evs[0].get("notice_text") == long_notice
+            and "《示例市公安局（请转示例省公安厅警务督察总队）》" in triage_q
+            and "示例市公安局的请转" not in triage_q
+            and "张三" not in triage_q
+            and "本机关于" not in triage_q
+            and "未能留存回复您的证明材料" in triage_q
+            and qm_mod.valid(triage_q)
+            and "摘要：" not in clipped_q
+            and "张三" not in clipped_q,
+            f"triage_q={triage_q!r} clipped_q={clipped_q!r}",
+        )
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print(f"\nCASE_EVENT_BUS SUMMARY: {passed}/{len(RESULTS)} tests passed")
     if passed != len(RESULTS):

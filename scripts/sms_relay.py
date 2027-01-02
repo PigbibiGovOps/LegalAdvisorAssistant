@@ -73,6 +73,21 @@ CHANNEL_SMS_DEFAULTS: dict[str, dict[str, Any]] = {
             "政务服务网",
         ),
     },
+    "gd_ysqgk": {
+        "preset": "gd-ysqgk-login",
+        "keywords": (
+            "信息公开",
+            "依申请公开",
+            "政府信息公开",
+            "广东政务",
+            "政务短信平台",
+            "统一身份认证",
+            "广东省政务服务",
+            "政务服务网",
+            "数字广东",
+            "粤省事",
+        ),
+    },
     "gdla_bar": {
         "preset": "gdla-bar-submit",
         "keywords": ("律师协会", "广东省律师协会", "律协", "投诉受理"),

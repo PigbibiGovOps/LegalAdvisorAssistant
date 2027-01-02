@@ -232,7 +232,7 @@ def reply_preview(detail):
     text = detail.get("notice_text") or "；".join(
         step.get("notice", "") for step in detail.get("timeline", []) if isinstance(step, dict)
     )
-    return re.sub(r"\s+", " ", text).strip()[:120] or "答复在附件里，请查收。"
+    return re.sub(r"\s+", " ", text).strip()[:240] or "答复在附件里，请查收。"
 
 
 def lookup(adapter, rid, ref):
@@ -455,7 +455,7 @@ def migrate_unverified(events) -> set[str]:
                 notified=True,
             )
         blob = str(event.get("text_blob") or "")
-        extras = [str(event.get(k) or "").strip() for k in ("organ", "subject") if str(event.get(k) or "").strip()]
+        extras = [str(event.get(k) or "").strip() for k in ("organ", "subject", "notice_text") if str(event.get(k) or "").strip()]
         missing = [x for x in extras if x not in blob]
         if missing:
             event["text_blob"] = (" ".join(missing) + " " + blob).strip()
