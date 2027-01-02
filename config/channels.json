@@ -89,11 +89,20 @@
         ".jpg",
         ".jpeg",
         ".png",
-        ".doc",
-        ".docx"
+        ".gif"
       ],
       "max_attachments": 5,
       "max_single_file_bytes": 10485760,
+      "max_title_chars": 200,
+      "max_doc_no_chars": 100,
+      "max_body_chars": 4000,
+      "unit_ids": {
+        "广州市公安局": "200019",
+        "广州市政务服务和数据管理局": "200043",
+        "广州市政数局": "200043",
+        "广州市人民政府办公厅": "200001",
+        "广州市人民政府": "200001"
+      },
       "requires_approval": true,
       "requires_call_brief_card": false
     },

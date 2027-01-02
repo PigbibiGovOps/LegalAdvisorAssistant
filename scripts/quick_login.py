@@ -176,7 +176,17 @@ class Quick:
                         channel, preset=preset, ttl_seconds=60, autonomous=True, env=env))
                     self.leased = not (info or {}).get("skipped")
                 except sr.SmsRelayError:
-                    pass  # A password may still work without a second factor.
+                    # Fall back to keyword-scoped login-code hold if the relay rejects the named preset.
+                    words = sr.CHANNEL_SMS_DEFAULTS.get(channel, {}).get("keywords") or ()
+                    if not words and self.page is not None:
+                        try:
+                            words = login_sms.keywords(origin(self.page.url), self.adapter.display_name, "")
+                        except Exception:
+                            words = ()
+                    hold = sr.Hold(words, env=env)
+                    if hold.lease:
+                        stack.callback(hold.end, True)
+                        self.leased = True
             yield int(time.time() * 1000) - 2000
 
     def receive(self, since):
