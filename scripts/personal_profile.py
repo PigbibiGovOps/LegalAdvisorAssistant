@@ -286,7 +286,7 @@ def enforce_safety_invariants(
             "enabled",
             "allow_attachments",
             "allow_cc_bcc",
-            "allow_case_verified_mailboxes",
+            "allow_case_verified_mailboxes", "allow_route_discovered_gov_mailboxes",
             "allow_brokered_tier2",
         ):
             if opt_in_bool in base_dict or opt_in_bool in out:

@@ -17,6 +17,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 from typing import Any, Callable
 
+import autonomy_tier2_rules as t2r
 from approval_web_payload import preview_uploads
 from business_content import DuplicateSubmission
 from approval_store import ApprovalError
@@ -34,6 +35,12 @@ ESTABLISHED_CASE_TIER2_ACTIONS = {
     "info_disclosure_request",
     "deflection_rebuttal_email",
     "procedural_supplement",
+    "procuratorate_procedural_supervision",
+    "discipline_supervision",
+    "police_supervision",
+    "dossier_reading_request",
+    "petition_evaluate",
+    "petition_review",
 }
 TIER2_CASE_FOLLOWUP_ACTIONS = ROUTINE_ACTIONS | {"admin_supervision_email"} | ESTABLISHED_CASE_TIER2_ACTIONS
 PLAN_A_ACTIONS = (
@@ -165,6 +172,7 @@ def load_policy(path: Path | str | None = None) -> dict[str, Any]:
         "allow_attachments": False,
         "allow_cc_bcc": False,
         "allow_case_verified_mailboxes": False,
+        "allow_route_discovered_gov_mailboxes": False,
         "allow_brokered_tier2": False,
         "templates": {},
     }
@@ -327,13 +335,14 @@ def _recipient_authorized(
         return False, "收件人邮箱格式无效"
     domain_ok = _recipient_domain_ok(target, policy.get("allowed_recipient_domains", []))
     case_verified_enabled = bool(policy.get("allow_case_verified_mailboxes", False))
-    case_obj = active_case if active_case is not None else (_active_real_name_case(payload) if case_verified_enabled else None)
+    need_case = case_verified_enabled or bool(policy.get("allow_route_discovered_gov_mailboxes", False))
+    case_obj = active_case if active_case is not None else (_active_real_name_case(payload) if need_case else None)
     if domain_ok:
-        if not policy.get("require_prior_recipient"):
+        if not policy.get("require_prior_recipient") or _prior_recipient(target, store, policy):
             return True, ""
-        if _prior_recipient(target, store, policy):
-            return True, ""
-        if case_verified_enabled and case_obj is not None and _case_has_verified_email(case_obj, target):
+        if t2r.case_or_route_mailbox_ok(
+            policy, case_obj, payload, target, case_verified_fn=_case_has_verified_email, domain_ok_fn=_recipient_domain_ok
+        ):
             return True, ""
         return False, "该收件人尚未有成功发送记录，需先人工确认一次"
     if case_verified_enabled and case_obj is not None:
@@ -404,54 +413,35 @@ def strip_agency_remedy_boilerplate(text: str) -> str:
     return _AGENCY_REMEDY_BOILERPLATE_RE.sub("", str(text or ""))
 
 
-def _contains_tier1_keyword(record: dict[str, Any]) -> str | None:
-    channel = str(record.get("channel") or "web_portal")
-    payload = record.get("payload") or {}
-    parts = [str(record.get("summary") or ""), str(record.get("target_label") or ""),
-             json.dumps({k: v for k, v in payload.items() if k != "samr_jurisdiction"}, ensure_ascii=False)]
-    if payload.get("body_file"):
-        parts.append(_extract_file_text_safe(str(payload["body_file"])))
-    docs_set: set[str] = {str(fp) for fp in (payload.get("docs") or []) if str(fp).strip()} if isinstance(payload.get("docs"), list) else set()
-    seen_files: set[str] = set()
-    file_candidates: list[str] = []
-    for list_key in ("docs", "attachments"):
-        items = payload.get(list_key) or []
-        if isinstance(items, list):
-            file_candidates.extend(str(fp) for fp in items if str(fp).strip())
-    try:
-        file_candidates.extend(str(fp) for fp in preview_uploads(channel, payload) if str(fp).strip())
-    except Exception:
-        pass
-    for fp in file_candidates:
-        if fp in seen_files:
-            continue
-        seen_files.add(fp)
-        parts.append(Path(fp).name)
-        extracted = _extract_file_text_safe(fp)
-        if fp not in docs_set:
-            extracted = strip_agency_remedy_boilerplate(extracted)
-        parts.append(extracted)
-    norm_blob = unicodedata.normalize("NFKC", "\n".join(parts))
-    compact_blob = re.sub(r"\s+", "", norm_blob)
+def _record_text_blob(record: dict[str, Any]) -> tuple[str, str]:
+    return t2r.record_text_blob(
+        record,
+        extract_file_fn=_extract_file_text_safe,
+        strip_boilerplate_fn=strip_agency_remedy_boilerplate,
+        preview_uploads_fn=preview_uploads,
+    )
+
+
+def _contains_tier1_keyword(
+    record: dict[str, Any],
+    *,
+    scoped_exempt: frozenset[str] = frozenset(),
+) -> str | None:
+    norm_blob, compact_blob = _record_text_blob(record)
     for kw in TIER1_FORBIDDEN_KEYWORDS:
-        if kw in norm_blob or kw in compact_blob:
+        if kw not in scoped_exempt and (kw in norm_blob or kw in compact_blob):
             return kw
     return None
 
 
 def _petition_slot_busy_today(store: Any, current_approval_id: str, today: dt.date) -> bool:
-    """Return True if any other petition was already submitted, approved, or pending today (owner priority)."""
+    """Return True if any other petition submission was already submitted, approved, or pending today (owner priority)."""
     try:
         records = store.list_records()
     except Exception:
         return True
     for rec in records:
-        if str(rec.get("channel") or "") != "petition":
-            continue
-        if str(rec.get("approval_id") or "") == current_approval_id:
-            continue
-        st = str(rec.get("status") or "")
-        if st not in {"PENDING", "APPROVED", "COMMITTING", "SUBMITTED", "SUBMISSION_UNKNOWN"}:
+        if not t2r.is_petition_quota_record(rec, current_approval_id):
             continue
         ts_raw = rec.get("committed_at") or rec.get("approved_at") or rec.get("created_at") or 0
         try:
@@ -499,34 +489,29 @@ def evaluate(
     if channel not in policy.get("channels", []):
         return False, f"渠道 {channel} 不在 B 级授权范围"
 
-    tier1_hit = _contains_tier1_keyword(record)
+    payload = record.get("payload") or {}
+    action = str(payload.get("action_class") or "")
+    active_case = _active_real_name_case(payload)
+    tier1_hit = _contains_tier1_keyword(record, scoped_exempt=t2r.scoped_exempt_for(channel, action, active_case))
     if tier1_hit:
         return False, f"命中一档核心司法/复议/复查关键词「{tier1_hit}」，必须由委托人审阅确认"
 
-    payload = record.get("payload") or {}
-    action = str(payload.get("action_class") or "")
     if action not in ALL_ALLOWED_B_ACTIONS or action not in policy.get("actions", []):
         return False, "动作类型不在 B 级授权范围"
 
     review = execution_review_reason(action, payload, record.get("law_check"))
     if review:
         return False, review
-    active_case = _active_real_name_case(payload)
     if action in ESTABLISHED_CASE_TIER2_ACTIONS and active_case is None:
         return False, "首次投诉举报信访或未建档新事项须由委托人确认，仅已建档在办实名案件允许二级静默处理"
 
-    if action == "evening_petition_dispatch":
-        if channel != "petition":
-            return False, "evening_petition_dispatch 仅限 petition 渠道"
-        if not (record.get("gate_report") or {}).get("passed"):
-            return False, "未通过硬门禁校验"
-        if not str(payload.get("target_organ") or payload.get("organ_name") or "").strip():
-            return False, "晚间信访须明确受理机关"
-        hh, mm = _parse_hhmm(str(policy.get("petition_evening_after") or "20:30"))
-        if (now_dt.hour, now_dt.minute) < (hh, mm):
-            return False, f"晚间配额投放仅在 {hh:02d}:{mm:02d} 后允许，白天保留给委托人优先使用"
-        if _petition_slot_busy_today(store, str(record.get("approval_id") or ""), today):
-            return False, "今日已有委托人待批或已提交信访，遵守委托人优先与每日1件配额红线"
+    ext = t2r.evaluate_tier2_extension(
+        channel, action, record, payload, policy, store, active_case, now_dt, today,
+        parse_hhmm=_parse_hhmm, slot_busy_fn=_petition_slot_busy_today, record_blob_fn=_record_text_blob,
+    )
+    if ext is not None:
+        if not ext[0]:
+            return ext
     elif action == "hotline_12345_complaint":
         if channel != "hotline12345":
             return False, "hotline_12345_complaint 仅限 hotline12345 渠道"

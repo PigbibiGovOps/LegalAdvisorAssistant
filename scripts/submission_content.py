@@ -63,6 +63,31 @@ def petition_fields(payload):
     ]
 
 
+def petition_eval_fields(payload):
+    ref_no = str(payload.get("record_id") or payload.get("petition_no") or payload.get("query_code") or "").strip()
+    rating = str(payload.get("rating") or payload.get("evaluation") or "").strip()
+    reason = str(payload.get("reason") or payload.get("body") or payload.get("summary") or "").strip()
+    return [
+        ("操作类型", "网上信访满意度评价"),
+        ("提交网站", payload.get("portal_url")),
+        ("承办单位", payload.get("target_organ") or payload.get("organ_name") or "原承办单位"),
+        ("信访记录编号", ref_no),
+        ("评价等级", rating),
+        ("评价理由", reason),
+    ]
+
+
+def _petition_content_fields(payload):
+    action = str(payload.get("action_class") or "").strip()
+    if action == "petition_evaluate":
+        return petition_eval_fields(payload), []
+    fields = petition_fields(payload)
+    if action == "petition_review":
+        ref_no = str(payload.get("record_id") or payload.get("petition_no") or payload.get("query_code") or "").strip()
+        fields = [("操作类型", "信访复查申请"), ("原信访记录编号", ref_no), *fields]
+    return fields, payload.get("attachments") or []
+
+
 def content(record):
     channel = record.get("channel")
     payload = card_payload(record)
@@ -80,7 +105,7 @@ def content(record):
     if channel == "gdla_bar":
         return list(payload["field_values"].items()), payload["attachments"]
     if channel == "petition" and not (execution_spec(channel, payload) or payload.get("agent_goal")):
-        return petition_fields(payload), payload.get("attachments") or []
+        return _petition_content_fields(payload)
     if channel != "gd_ysqgk" and any((execution_spec(channel, payload), payload.get("agent_goal"),
                                        payload.get("field_values"), payload.get("upload_map"))):
         return execution_fields(channel, payload)

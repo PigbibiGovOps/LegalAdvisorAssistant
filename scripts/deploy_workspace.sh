@@ -142,6 +142,7 @@ scripts=(
   approval_web_payload.py \
   petition_form_fields.py \
   autonomy_submission.py \
+  autonomy_tier2_rules.py \
   auth_challenge.py \
   autonomy_policy.py \
   case_state.py \
@@ -190,6 +191,7 @@ scripts=(
   takeover_chat.py \
   portal_takeover.py \
   portal_login.py \
+  portal_sms_helpers.py \
   portal_smoke_check.py \
   sms_relay.py \
   sms_backlog.py \

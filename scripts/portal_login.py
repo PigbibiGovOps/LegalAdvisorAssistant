@@ -58,8 +58,15 @@ def _notify(message: str, **kwargs):
     return False
 
 
-def _use_background_lease(interactive):
-    return (not interactive or sr.is_autonomous_mode()) and sr.is_sms_relay_configured()
+import portal_sms_helpers as psh
+
+
+def _use_background_lease(interactive, env=None):
+    target_env = os.environ if env is None else env
+    auto_flag = True if not interactive else None
+    return (not interactive or sr.is_autonomous_mode(target_env)) and sr.is_sms_relay_configured(
+        target_env, autonomous=auto_flag
+    )
 
 
 def _wait_sms_code(
@@ -71,24 +78,16 @@ def _wait_sms_code(
     allow_human_fallback: bool = True,
     site_label: str = "",
     use_relay: bool = True,
+    env: dict[str, str] | os._Environ[str] | None = None,
+    keywords: tuple[str, ...] | None = None,
+    hold: Any = None,
 ) -> str | None:
     """Wait for SMS OTP via silent PushPlus intercept first; only ask Telegram when human fallback is allowed."""
-    if allow_human_fallback and not sr.is_autonomous_mode():
-        import login_sms
-        with login_sms.challenge(site_label, timeout_seconds) as reply:
-            return login_sms.wait(reply, since_ms, ("检察", "12309", "统一身份认证"), os.environ,
-                                  site_label, _notify, timeout_seconds)
-    if use_relay and sr.is_sms_relay_configured():
-        try:
-            return sr.poll_sms_otp(
-                site,
-                since_ms=since_ms,
-                keywords=("检察", "12309", "政务短信平台", "统一身份认证"), extract=sr.unique_login_code,
-                timeout_seconds=min(float(timeout_seconds), 45.0),
-            )
-        except Exception:
-            pass
-    return None
+    return psh.wait_sms_code(
+        site, since_ms, timeout_seconds,
+        allow_human_fallback=allow_human_fallback, site_label=site_label, use_relay=use_relay,
+        env=env, keywords=keywords, hold=hold, sr_mod=sr, notify_fn=_notify,
+    )
 
 
 def _notify_photo(photo_path: Path, caption: str) -> None:
@@ -309,29 +308,26 @@ def login(
                         if not phone:
                             errors.append("sms: 未配置手机号")
                             continue
-                        phone_in = page.locator("input[placeholder='手机号码']").first
+                        phone_in = psh.ensure_sms_phone_input(page, cfg)
                         phone_in.wait_for(state="visible", timeout=15000)
                         fill_builtin(site, page, phone_in, phone, "phone", typing_delay=40)
                         page.wait_for_timeout(500)
                         if str(phone_in.input_value() or "").strip() != phone:
                             errors.append("sms: 手机号输入未生效")
                             continue
-                        since = int(time.time() * 1000)
-                        sent = False
+                        since, sent, otp = int(time.time() * 1000), False, None
                         sms_preset = str(cfg.get("sms_preset") or "").strip() or None
-                        otp: str | None = None
-                        lease_acquired = False
+                        lease_acquired, lease_info, interactive_hold = False, None, None
+                        sms_kw = psh.portal_sms_keywords(site, sr)
                         with contextlib.ExitStack() as lease_stack:
-                            if _use_background_lease(allow_human_fallback):
+                            if _use_background_lease(allow_human_fallback, env=env):
                                 try:
-                                    lease_info = lease_stack.enter_context(sr.silent_sms_lease(site, preset=sms_preset))
+                                    lease_info = lease_stack.enter_context(sr.silent_sms_lease(site, **psh.lease_kwargs(sms_preset, env, allow_human_fallback, sms_kw)))
                                     lease_acquired = not bool((lease_info or {}).get("skipped"))
                                 except sr.SmsRelayError as lease_exc:
-                                    print(
-                                        f"[portal_login] silent_sms_lease skipped ({site}): {type(lease_exc).__name__}: {lease_exc}",
-                                        file=sys.stderr,
-                                        flush=True,
-                                    )
+                                    print(f"[portal_login] silent_sms_lease skipped ({site}): {type(lease_exc).__name__}: {lease_exc}", file=sys.stderr, flush=True)
+                            else:
+                                interactive_hold = psh.setup_interactive_hold(allow_human_fallback, sms_kw, env, lease_stack, sr)
                             for attempt in range(1, 3):
                                 code = _solve_graphic(
                                     page,
@@ -367,15 +363,13 @@ def login(
                                         pass
                                 page.wait_for_timeout(800)
                             if sent:
+                                use_relay = psh.resolve_use_relay(lease_acquired, allow_human_fallback, env, sr)
                                 otp = _wait_sms_code(
-                                    site,
-                                    str(sms_preset or ""),
-                                    since,
-                                    float(min(timeout, 180)),
-                                    allow_human_fallback=allow_human_fallback,
-                                    site_label=site_label,
-                                    use_relay=lease_acquired,
+                                    site, str(sms_preset or ""), since, float(min(timeout, 180)),
+                                    allow_human_fallback=allow_human_fallback, site_label=site_label,
+                                    use_relay=use_relay, env=env, keywords=sms_kw, hold=interactive_hold,
                                 )
+                                psh.mark_portal_sms_read(sr, lease_info, otp, allow_human_fallback)
                         if not sent:
                             errors.append("sms: 获取验证码未成功（图形码或被拒）")
                             continue

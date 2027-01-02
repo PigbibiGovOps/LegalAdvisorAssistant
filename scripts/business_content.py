@@ -31,6 +31,19 @@ def incident_fields(payload):
     return [normalized(value) for value in values]
 
 
+def _petition_business_text(payload, summary, body):
+    action = normalized(payload.get("action_class"))
+    if action == "petition_evaluate":
+        ref_no = payload.get("record_id") or payload.get("petition_no") or payload.get("query_code")
+        rating = payload.get("rating") or payload.get("evaluation")
+        reason = payload.get("reason") or body or payload.get("summary") or summary
+        return [action, ref_no, rating, reason]
+    if action == "petition_review":
+        ref_no = payload.get("record_id") or payload.get("petition_no") or payload.get("query_code")
+        return [action, ref_no, payload.get("summary") or summary, body]
+    return [payload.get("summary") or summary, body]
+
+
 def business_fields(channel, payload, target_label, summary):
     body = payload.get("body_text") or payload.get("body")
     if channel == "womail":
@@ -41,7 +54,7 @@ def business_fields(channel, payload, target_label, summary):
         text = [payload.get("kind"), payload.get("summary"), report_facts(payload), payload.get("enterprise_address")]
     elif channel == "petition":
         target = normalized(payload.get("target_organ") or payload.get("organ_name") or target_label)
-        text = [payload.get("summary") or summary, body]
+        text = _petition_business_text(payload, summary, body)
     else:
         target = normalized(payload.get("target_subject") or payload.get("target_organ") or target_label)
         text = [payload.get("summary") or summary, body or payload.get("summary")]

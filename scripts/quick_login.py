@@ -171,18 +171,18 @@ class Quick:
         self.leased = False
         with ExitStack() as stack:
             if sr.is_sms_relay_configured(env, autonomous=True):
+                words = sr.CHANNEL_SMS_DEFAULTS.get(channel, {}).get("keywords") or ()
+                if not words and self.page is not None:
+                    try:
+                        words = login_sms.keywords(origin(self.page.url), self.adapter.display_name, "")
+                    except Exception:
+                        words = ()
                 try:
                     info = stack.enter_context(sr.silent_sms_lease(
-                        channel, preset=preset, ttl_seconds=60, autonomous=True, env=env))
+                        channel, preset=preset, ttl_seconds=60, autonomous=True, env=env, keywords=words))
                     self.leased = not (info or {}).get("skipped")
                 except sr.SmsRelayError:
                     # Fall back to keyword-scoped login-code hold if the relay rejects the named preset.
-                    words = sr.CHANNEL_SMS_DEFAULTS.get(channel, {}).get("keywords") or ()
-                    if not words and self.page is not None:
-                        try:
-                            words = login_sms.keywords(origin(self.page.url), self.adapter.display_name, "")
-                        except Exception:
-                            words = ()
                     hold = sr.Hold(words, env=env)
                     if hold.lease:
                         stack.callback(hold.end, True)

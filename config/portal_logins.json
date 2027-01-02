@@ -10,6 +10,7 @@
         "qr"
       ],
       "account_link_text": "使用账号/身份证号由此登录",
+      "sms_link_text": "使用手机号由此登录",
       "qr_tab_text": "扫码登录",
       "account_selector": "input[placeholder*='账号'], input[placeholder*='手机号']",
       "password_selector": "input[type='password']",

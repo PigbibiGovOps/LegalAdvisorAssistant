@@ -67,7 +67,9 @@ import lead_12315_router as l12315  # noqa: E402
 from petition_relogin import read_with_relogin  # noqa: E402
 import portal_playbooks as pp  # noqa: E402
 import session_manager as sm  # noqa: E402
+import autonomy_tier2_rules as t2r  # noqa: E402
 import tg_client as tg  # noqa: E402
+
 
 def _handle_auto_sent_notification(
     res: dict[str, Any],
@@ -737,8 +739,8 @@ def main() -> int:
             if args.action == "list":
                 res = adapter.list_drafts(court_filter=args.court, cause_filter=args.cause)
             else:
-                if os.getenv("ADVISOR_BROKERED") == "1" and not args.dry_run:
-                    raise ca.AdapterError("隔离模式下清理法院立案草稿仅允许 --dry-run 预览，正式删除请由主机侧确认执行")
+                if os.getenv("ADVISOR_BROKERED") == "1":
+                    t2r.assert_brokered_court_cleanup(args, ca.AdapterError)
                 shot_dir = Path(os.environ.get("ADVISOR_OUTBOUND_DIR", str(Path.cwd() / "outbound"))).expanduser()
                 res = adapter.cleanup_duplicate_drafts(
                     court_filter=args.court,
@@ -1140,14 +1142,21 @@ def main() -> int:
             return 0 if res.get("ok") else 2
 
         if args.cmd == "prepare-web":
+            brokered = os.getenv("ADVISOR_BROKERED") == "1"
             payload = json.loads(Path(args.payload_json).read_text(encoding="utf-8"))
             if getattr(args, "batch_id", "").strip():
                 payload["batch_id"] = args.batch_id.strip()
             channel = args.channel.strip()
             if args.spec_json:
                 payload["prefill_spec_json"] = str(Path(args.spec_json).expanduser().absolute())
+            pol_now = autopol.load_policy()
+            tier2_allowed = t2r.brokered_tier2_allowed(
+                channel, payload, pol_now, all_allowed_actions=autopol.ALL_ALLOWED_B_ACTIONS, active_case_fn=autopol._active_real_name_case
+            )
+            if not tier2_allowed and brokered:
+                payload.pop("action_class", None)
             payload = prepare_payload(payload)
-            ca.WebPortalAdapter.validate_submission(payload)
+            ca.WebPortalAdapter.validate_submission(payload, channel=channel)
             cfg = gc.load_channel_config()
             channels = (cfg.get("channels") if isinstance(cfg, dict) else {}) or {}
             if channel not in channels and channel != "generic_web":
@@ -1183,9 +1192,16 @@ def main() -> int:
                 ttl_seconds=max(120, min(aps.CARD_SECONDS, int(args.ttl))),
                 batch_id=str(payload.get("batch_id") or ""),
             )
-            out_obj = _prepare_output(store, rec, notify=args.notify_telegram)
+            web_adapter = ca.get_adapter(channel, approval_store=store)
+            res = t2r.run_tier2_auto_commit(
+                rec, payload, channel, store, pol_now,
+                brokered=brokered, tier2_allowed=tier2_allowed, autopol_mod=autopol,
+                commit_fn=web_adapter.commit, on_ok_fn=_record_completion_and_close_deadlines,
+                notify_fn=_handle_auto_sent_notification, notify_telegram=bool(getattr(args, "notify_telegram", False)),
+            )
+            out_obj = _prepare_output(store, res, notify=args.notify_telegram)
             print_result(out_obj)
-            return 0
+            return 1 if res.get("auto_sent") and not res.get("ok") else 0
 
         if args.cmd == "prepare":
             brokered = os.getenv("ADVISOR_BROKERED") == "1"
@@ -1195,44 +1211,18 @@ def main() -> int:
             if getattr(args, "live_prefill", False):
                 payload["live_prefill"] = True
             pol_now = autopol.load_policy()
-            tier2_case_allowed = (
-                args.channel in ("womail", "gd_ysqgk")
-                and str(payload.get("action_class") or "") in autopol.TIER2_CASE_FOLLOWUP_ACTIONS
-                and bool(pol_now.get("allow_brokered_tier2", False))
-                and autopol._active_real_name_case(payload) is not None
+            tier2_case_allowed = t2r.brokered_tier2_allowed(
+                args.channel, payload, pol_now, all_allowed_actions=autopol.ALL_ALLOWED_B_ACTIONS, active_case_fn=autopol._active_real_name_case
             )
             if not tier2_case_allowed and (brokered or args.channel in ("womail", "petition")):
                 payload.pop("action_class", None)
             adapter = ca.get_adapter(args.channel, approval_store=store, region=args.region, level=args.level)
-            res = adapter.prepare(payload)
-            if (
-                (not brokered or tier2_case_allowed)
-                and res.get("approval_id")
-                and str(payload.get("action_class") or "") in autopol.ALL_ALLOWED_B_ACTIONS
-            ):
-                auto = autopol.maybe_auto_commit(
-                    str(res["approval_id"]),
-                    store,
-                    lambda aid: adapter.commit(aid),
-                    policy=pol_now,
-                )
-                res["autonomy"] = auto
-                if auto.get("attempted"):
-                    res["auto_sent"] = True
-                    res["silent_autonomy"] = True
-                    res["status"] = auto.get("status") or "AUTO_SEND_FAILED"
-                    res["ok"] = bool(auto.get("ok"))
-                    result = auto.get("result") or {}
-                    res["receipt"] = result.get("receipt") or result
-                    if res["ok"]:
-                        _record_completion_and_close_deadlines(store, str(res["approval_id"]), result)
-            if res.get("auto_sent"):
-                _handle_auto_sent_notification(
-                    res,
-                    payload,
-                    args.channel,
-                    notify_telegram=bool(getattr(args, "notify_telegram", False)),
-                )
+            res = t2r.run_tier2_auto_commit(
+                adapter.prepare(payload), payload, args.channel, store, pol_now,
+                brokered=brokered, tier2_allowed=tier2_case_allowed, autopol_mod=autopol,
+                commit_fn=adapter.commit, on_ok_fn=_record_completion_and_close_deadlines,
+                notify_fn=_handle_auto_sent_notification, notify_telegram=bool(getattr(args, "notify_telegram", False)),
+            )
             out = _prepare_output(store, res, notify=args.notify_telegram)
             print_result(out)
             return 1 if res.get("auto_sent") and not res.get("ok") else 0

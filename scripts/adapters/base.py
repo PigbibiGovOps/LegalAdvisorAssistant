@@ -456,8 +456,7 @@ def collect_portal_sms_otp(
         # Phase 1: Silent PushPlus poll ONLY when this channel has a configured intercept preset
         # and lease acquisition succeeds; new/unknown portals jump immediately to manual Telegram SMS.
         if sr.is_sms_relay_configured(env) and channel in sr.CHANNEL_SMS_DEFAULTS:
-            lease_ctx = None
-            lease_ok = False
+            lease_ctx, lease_ok = None, False
             try:
                 lease_ctx = sr.silent_sms_lease(channel, ttl_seconds=180, env=env)
                 lease_info = lease_ctx.__enter__()
@@ -474,6 +473,7 @@ def collect_portal_sms_otp(
                         env=env,
                         override_code_fn=lambda: ch_store.try_consume_code(chl_id),
                     )
+                    sr.mark_lease_code_read(lease_info, code)
                     return code, "pushplus"
             except ac.AuthChallengeError:
                 return None, "cancelled"

@@ -961,11 +961,11 @@ def run_tests() -> None:
             and enr_non_jud[0].get("closed_at") == "2026-12-18" and not non_jud_dispatched and not non_jud_queued,
         )
         check_petition_categories(pet_mod, [dict(payload=dw.followup_payload("示例局", "示例申请", "办理记录"))], check)
-        import matter_filing_checks
+        import matter_filing_checks, evening_checks, tier2_upgrades_checks
         matter_filing_checks.run(tmp, check)
-        import evening_checks
         evening_checks.run(tmp, check, ev_policy, ev_time)
         check_authorized_execution(ev_policy, ev_time, base_payload, tmp, check)
+        tier2_upgrades_checks.run(tmp, check)
 
     passed = sum(1 for _, ok, _ in results if ok)
     print(f"\nAUTONOMY_POLICY SUMMARY: {passed}/{len(results)} tests passed")
