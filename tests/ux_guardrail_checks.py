@@ -97,7 +97,7 @@ def _check_silent_followup_schedule_and_header(check) -> None:
     import followup_store as fstore
     import quiet_messages as quiet
 
-    now = int(time.time())
+    now = int(dt.datetime(2027, 1, 3, 10, 0, tzinfo=dt.timezone(dt.timedelta(hours=8))).timestamp())
     flags_ok = (
         quiet.silent_autonomous({"silent": True, "goal": "普通目标"})
         and quiet.silent_autonomous({"goal": "以二级静默方式跟进平台公开申请答复"})
@@ -140,8 +140,10 @@ def _check_silent_promotion_and_worker_buttons(check) -> None:
     import parallel_worker_pool as pwp
 
     now = int(time.time())
-    slot_at = ((now + 3600) // 60) * 60
-    slot_until = ((now + 30 * 86400) // 60) * 60
+    cn_tz = dt.timezone(dt.timedelta(hours=8))
+    day_slot = dt.datetime.fromtimestamp(now, cn_tz).replace(hour=10, minute=0, second=0, microsecond=0) + dt.timedelta(days=1)
+    slot_at = int(day_slot.timestamp())
+    slot_until = int((day_slot + dt.timedelta(days=30)).timestamp())
     with tempfile.TemporaryDirectory() as td:
         with patch.dict(os.environ, {"FOLLOWUPS_FILE": str(Path(td) / "followups.json")}):
             with fstore.transaction() as data:
@@ -247,7 +249,7 @@ def _check_continuation_and_nudge_context(check) -> None:
     deferred_ok = len(deferred_msgs) == 1 and "关于「" in deferred_msgs[0] and "登好后我接着办" in deferred_msgs[0]
 
     nudge_sent: list[tuple[str, object]] = []
-    now = int(time.time())
+    now = int(dt.datetime(2027, 1, 3, 10, 0, tzinfo=dt.timezone(dt.timedelta(hours=8))).timestamp())
     with tempfile.TemporaryDirectory() as td:
         with patch.dict(os.environ, {"FOLLOWUPS_FILE": str(Path(td) / "f.json")}):
             with fstore.transaction() as data:
