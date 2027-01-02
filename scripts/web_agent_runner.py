@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import form_controls
 import form_job
-import form_review
+import form_review, ux_guards
 import channel_login
 import os
 import re
@@ -796,7 +796,7 @@ class WebAgentRunner:
         timeout_seconds: float = 180.0,
     ) -> tuple[bool, str]:
         """Pause the live browser page, ask owner in Telegram, and wait for natural-language reply."""
-        if self.challenge_store is None or self.notify_text_fn is None:
+        if ux_guards.autonomous_mode(self.env) or self.challenge_store is None or self.notify_text_fn is None:
             return False, ""
         msg = form_job.question(question, options)
         chl = self.challenge_store.create_challenge(

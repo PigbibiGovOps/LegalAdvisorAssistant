@@ -38,8 +38,8 @@ ADVISOR = {
 }
 TABLE = {
     "advisor_ops": ADVISOR,
-    "followup": {"add": "kind goal at next every-days until case-id source", "list": "!all",
-                 "update": "number at next note every-days until", "wait": "number question",
+    "followup": {"add": "kind goal at next every-days until case-id source !silent", "list": "!all",
+                 "update": "number at next note every-days until !silent", "wait": "number question",
                  "done": "number result", "cancel": "number reason"},
     "petition_queue": {"enqueue": "region target-organ summary @payload-json priority", "list": "status"},
     "deadline_watch": {"--dismiss": "dismiss dismiss-date", "--triage-list": "!triage-list",

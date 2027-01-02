@@ -27,6 +27,9 @@ def internal(record):
     return record.get("source") == "bot"
 
 
+from ux_guards import silent_autonomous_record as silent_autonomous
+
+
 def checking(value):
     return bool(_CHECK.search(str(value or "")))
 

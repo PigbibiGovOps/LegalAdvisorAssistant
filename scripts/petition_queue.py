@@ -35,9 +35,9 @@ from io_utils import file_lock, atomic_write_json  # noqa: E402
 DEFAULT_QUEUE_PATH = Path.home() / ".config/legal-advisor/petition_queue.json"
 FAILURE_ALERT_THRESHOLD = 2
 _HELP = {
-    "login": "我还没能登录网站，方便时请帮我登录一下",
+    "login": "自动登录信访平台连续几次没通过，方便时点下方按钮登录后我会在下个窗口自动续报",
     "category": "请帮我核对问题类别和地区",
-    "picture_code": "请帮我核对图片验证码",
+    "picture_code": "网站图形验证码连续几次没识别通过，我会在下一窗口自动重登再试，也可发「帮我登信访」提前刷新登录态",
     "page_changed": "我没能看清网页上的信息，请帮我核对一下",
     "form": "表单还没填完整，请帮我核对申请内容",
     "not_confirmed": "还没查到收件凭据，请先到“我的信访”核对，我不会重复提交",
@@ -68,8 +68,20 @@ def _failed(item, now, phase, reason, notify):
     item.update(failed_evening=evening, last_failed_at=int(now.timestamp()), note=reason)
     if item["consecutive_failures"] < FAILURE_ALERT_THRESHOLD or item.get("last_alerted_at"):
         return False
+    raw_sum = str(item.get("summary") or "").strip()
+    short_sum = raw_sum[:16].rstrip("，。；：、 ")
+    topic = f"（{short_sum}）" if short_sum and "TEST" not in short_sum.upper() else ""
+    msg = f"给{item['target_organ']}的那件信访{topic}，{_HELP[reason]}。"
     with suppress(Exception):
-        if (notify or _default_notify_telegram)(f"给{item['target_organ']}的那件信访，{_HELP[reason]}。"):
+        if notify is not None:
+            sent = notify(msg)
+        else:
+            kb = None
+            if reason == "login":
+                reg = str(item.get("region") or "guangdong").strip().lower()
+                kb = {"inline_keyboard": [[{"text": "去登录", "callback_data": f"login:petition:{reg}"}]]}
+            sent = _default_notify_telegram(msg, reply_markup=kb)
+        if sent:
             item["last_alerted_at"] = int(now.timestamp())
             return True
     return False

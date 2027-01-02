@@ -109,7 +109,20 @@ def finish(state, delivery):
 def subject_of(msg):
     if quoted(msg):
         return ""
-    return phrase(msg.get("text") or msg.get("caption") or msg.get("voice_text"), "").rstrip("？。！")
+    raw = str(msg.get("text") or msg.get("caption") or msg.get("voice_text") or "").strip()
+    picked = phrase(raw, "").rstrip("？。！")
+    if picked:
+        return picked
+    if raw and not code_or_confirmation(raw):
+        try:
+            import turn_guard
+            qual = turn_guard.extract_task_qualifier(raw, max_len=24).rstrip("？。！")
+            if qual and len(qual) >= 2 and not re.search(r"https?://|apr_[0-9a-f]+", qual, re.I):
+                return qual
+        except (ImportError, ValueError, TypeError):
+            # Qualifier extraction is optional fallback; returning empty string preserves generic notice.
+            pass
+    return ""
 
 
 def notify(state, *, allowed_chat_id, send_text_fn, send_card_fn=None, now_ts=None):

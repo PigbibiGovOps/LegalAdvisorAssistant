@@ -3757,11 +3757,11 @@ def _deliver_logins(login_channels, login_buttons, defer, text, workspace, exec_
                         prompts_map.pop(old_k, None)
         lbl = _login_channel_label(bch)
         kb = build_login_inline_keyboard(bch, retry=False, state=state)
-        prompt_txt = f"方便时请登录{lbl}。"
+        import ux_guards
         if send_card_fn is not None and kb.get("inline_keyboard"):
-            send_card_fn(chat_id, prompt_txt, kb)
+            send_card_fn(chat_id, ux_guards.deferred_login_prompt(text, lbl, has_card=True), kb)
         else:
-            send_text_fn(chat_id, f"方便时告诉我登录{lbl}。")
+            send_text_fn(chat_id, ux_guards.deferred_login_prompt(text, lbl, has_card=False))
 
 
 def _deliver_cards(approval_ids, approval_store, send_text_fn, chat_id, card_send, previews, state, path, delivery):

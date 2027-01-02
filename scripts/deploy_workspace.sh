@@ -117,6 +117,7 @@ scripts=(
   login_router.py \
   turn_guard.py \
   quiet_messages.py \
+  ux_guards.py \
   court_sms.py \
   muse_portal_reader.py \
   matter_records.py \

@@ -26,7 +26,7 @@ DONE = {"build_pleading": "文书已排好版", "check-inbox": "查过了收件�
         "case_search_index": "已查过案卷", "login": "已经登好了", "web-login": "已经登好了"}
 RESULTS = {"TOOL_RESULT", "TOOL_RESPONSE", "TOOL_OUTPUT", "FUNCTION_RESPONSE", "COMMAND_RESULT"}
 
-_CONT_HEADER_RE = re.compile(r"^\[系统自动续跑\]\s*已登录\s+([a-zA-Z0-9_.-]+)（([^）]*)）[^\n]*\n?(.*)", re.S)
+_CONT_HEADER_RE = re.compile(r"^\[系统自动续跑\]\s*已登录\s+([a-zA-Z0-9_.-]+)(?:（([^）]*)）)?[^\n]*\n?(.*)", re.S)
 _ORGAN_ARG_RE = re.compile(r"""--organ\s+(?:"([^"\n]+)"|'([^'\n]+)'|([^\s"']+))""")
 _POLITE_PREFIX_RE = re.compile(
     r"^(?:(?:请|麻烦|劳驾|辛苦|帮我|帮忙|先帮我|再帮我|顺便帮我|顺便|另外|再|先)\s*)*"
@@ -67,7 +67,7 @@ def extract_continuation_context(text: str) -> tuple[str, str]:
     m = _CONT_HEADER_RE.match(raw)
     if not m:
         return "", ""
-    ch, region, body = m.group(1).strip(), m.group(2).strip(), m.group(3).strip()
+    ch, region, body = m.group(1).strip(), (m.group(2) or "").strip(), m.group(3).strip()
     site_label = ""
     try:
         import login_router
