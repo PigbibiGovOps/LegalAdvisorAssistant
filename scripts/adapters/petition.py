@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from petition_window import today_in_china, date as _parse_date_ymd, STATUS, expired
-from petition_closures import baseline_row, closed, PetitionList, browser, load_detail, session
+from petition_closures import baseline_row, closed, index_rows, review30_milestone, PetitionList, browser, load_detail, session
 from approval_web_payload import petition_uses_web_plan
 from .web_portal import WebPortalAdapter
 from petition_form_fields import _infer_gd_petition_category, _normalize_gd_category_token, fill_category, fill_location, matches_choices
@@ -734,19 +734,18 @@ class PetitionAdapter(BaseChannelAdapter):
         seen_milestones: list[str] = notify_state.setdefault("petitions", []) if notify_state is not None else []
         seen_set = set(seen_milestones)
 
-        def _emit_milestone(mkey: str, tag: str, summary: str) -> None:
-            if notify_state is not None and mkey in seen_set:
+        def _emit_milestone(mkey: str, tag: str, summary: str, extra: dict[str, Any] | None = None) -> None:
+            if not tag or (notify_state is not None and mkey in seen_set):
                 return
             if not baseline:
-                alerts.append(dict(petition_fields(item), tag=tag, summary=summary, case_ref=pid, overdue=True, notify_immediate=True))
+                alerts.append(dict(petition_fields(item), tag=tag, summary=summary, case_ref=pid, overdue=True, notify_immediate=True, **(extra or {})))
             if notify_state is not None:
                 seen_milestones.append(mkey)
                 seen_set.add(mkey)
                 if len(seen_milestones) > 400:
                     del seen_milestones[:-400]
 
-        prev_map = {str(x.get("petition_no") or x.get("record_id") or ""): str(x.get("status") or "")
-                    for x in ((prev_snapshot or {}).get("petitions") or [])}
+        prev_rows = index_rows(prev_snapshot)
         for item in snapshot.get("petitions") or []:
             pid = str(item.get("petition_no") or item.get("record_id") or "")
             st = str(item.get("status") or "")
@@ -760,10 +759,10 @@ class PetitionAdapter(BaseChannelAdapter):
             if expired(item, ref_day, within_days):
                 continue
 
-            baseline = baseline_row(prev_snapshot, prev_map, pid, sub_dt, cls_dt)
+            baseline = baseline_row(prev_snapshot, prev_rows, pid, sub_dt, cls_dt)
             if baseline:
                 item["historical"] = True
-            elif pid and prev_map.get(pid) != st:
+            elif pid and str(prev_rows.get(pid, {}).get("status") or "") != st:
                 extra = f"（{closed_at}）" if closed_at else ""
                 tag = "信访状态更新"
                 if closed(st):
@@ -780,11 +779,7 @@ class PetitionAdapter(BaseChannelAdapter):
                 key, tag, detail = milestone
                 _emit_milestone(f"{pid}|{key}", tag, f"给{summ}的信访，{detail}。")
             elif closed(st) and isinstance(days_cls, int) and 25 <= days_cls <= 30:
-                _emit_milestone(
-                    f"{pid}|review30",
-                    "信访30日复查期临近",
-                    f"{summ}在 {closed_at} 办结了这件信访。请尽快核对收到答复的日期，看看是否需要复查。",
-                )
+                _emit_milestone(f"{pid}|review30", *review30_milestone(item, prev_rows.get(pid), summ, closed_at))
         return alerts
 
     def _fill_guangdong_petition_form(
