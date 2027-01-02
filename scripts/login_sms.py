@@ -263,3 +263,28 @@ def factor_plan(form, plan, obs, targets):
         if len(fields) != 1 or "sms_code" in form.filled or not (form.sms_window.pending or form.code):
             raise Unsafe("不能重复请求短信")
         plan.update(action="fill", target_id=fields[0], field_key="sms_code")
+
+
+def can_picture(form, method):
+    """Return True while graphic-captcha attempts for the current origin and method remain."""
+    return form.pictures.get((form.value, method), 0) < (3 if method == "password" else 2)
+
+
+def with_picture(form, method, keys=()):
+    """Prepend picture_code to keys only while graphic-captcha attempts remain."""
+    return (["picture_code"] if can_picture(form, method) else []) + list(keys)
+
+
+def retry_sms_picture(loop, issue):
+    """Handle an SMS-mode error, retrying with a fresh graphic captcha if wrong occurred before OTP."""
+    f = loop.form
+    f.code = ""
+    f.sms_window.close()
+    if (issue == "wrong" and "sms_code" not in f.filled and f.picture_field is not None
+            and loop.site.remaining_sms > 0 and can_picture(f, "sms")):
+        f.filled.discard("picture_code")
+        loop.site.need_picture = True
+        loop.history.append({"result": "图形验证码不对，请重新填写新的图形码后再获取短信验证码"})
+        return
+    loop.problem = issue
+    loop.history.append({"result": "短信登录提示 " + issue + "，请尝试其他方式"})

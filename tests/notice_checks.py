@@ -516,6 +516,8 @@ def _event_wakeup(check, tmp):
 def run_notice_checks(check, tmp):
     import scan_checks
     scan_checks.run(check, tmp)
+    import gd_ysqgk_checks
+    gd_ysqgk_checks.run(check, tmp)
     import feed_window_checks
     feed_window_checks.run(check, tmp)
     from watch_partial_checks import run_partial_checks
