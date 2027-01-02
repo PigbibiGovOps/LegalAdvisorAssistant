@@ -19,7 +19,8 @@ _EXHIBIT_ATTACHMENT_RE = re.compile(
 
 
 def _bodies(channel, payload):
-    values = [payload.get(k) for k in ("body", "body_text", "fact_content", "summary", "subject")]
+    keys = ("body", "body_text", "fact_content", "summary", "subject", "information_name", "doc_no", "description")
+    values = [payload.get(k) for k in keys]
     values.extend((payload.get("field_values") or {}).values())
     spec = execution_spec(channel, payload)
     values.extend(step.get("value") for step in spec.get("steps") or [] if isinstance(step, dict))

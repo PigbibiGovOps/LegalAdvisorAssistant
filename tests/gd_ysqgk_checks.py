@@ -227,10 +227,17 @@ def _check_prepare_guards(check, root: Path, mgr):
     ap_store = aps_mod.ApprovalStore(root / "ysqgk_approvals")
     ysq_prep = GdYsqgkAdapter(approval_store=ap_store, session_mgr=mgr)
     with patch.dict(os.environ, {"LEGAL_CASES_DIR": str(cases_tmp)}):
-        prep_ok = ysq_prep.prepare({"target_organ": "广州市公安局", "summary": "申请公开现行有效工作规范", "docs": [str(app_imgs[0])]})
+        prep_ok = ysq_prep.prepare({
+            "target_organ": "广州市公安局",
+            "summary": "申请公开工作规范",
+            "description": "依据《中华人民共和国政府信息公开条例》第十条请求公开现行规范。",
+            "docs": [str(app_imgs[0])],
+        })
         prep_rec = ap_store.get(prep_ok["approval_id"])
         prep_payload = prep_rec.get("payload") or {}
         prep_atts = [Path(x).name for x in (prep_payload.get("attachments") or [])]
+        import approval_law as law_mod
+        law_bodies = list(law_mod._bodies("gd_ysqgk", prep_payload))
         prep_custom = ysq_prep.prepare(
             {"target_organ": "广州市公安局", "summary": "申请公开现行有效工作规范", "upload_map": {"attachment_files": [str(app_imgs[0])]}}
         )
@@ -241,15 +248,7 @@ def _check_prepare_guards(check, root: Path, mgr):
         prep_long_err = _expect_adapter_error(lambda: ysq_prep.prepare({"target_organ": "广州市公安局", "summary": "申请公开现行有效工作规范", "description": "规" * 4001, "docs": [str(app_imgs[0])]}))
         prep_phone_err = _expect_adapter_error(lambda: ysq_prep.prepare({"target_organ": "广州市公安局", "summary": "申请公开现行有效工作规范", "description": "请勿致电 13800138000，请书面答复。", "forbid_phones": ["13800138000"], "docs": [str(app_imgs[0])]}))
         import autonomy_policy as autopol
-
-        pol_t2 = {
-            "enabled": True,
-            "trial_until": "2027-12-31",
-            "channels": ["gd_ysqgk"],
-            "actions": ["info_disclosure_request"],
-            "max_per_day": 8,
-            "allow_brokered_tier2": True,
-        }
+        pol_t2 = {"enabled": True, "trial_until": "2027-12-31", "channels": ["gd_ysqgk"], "actions": ["info_disclosure_request"], "max_per_day": 8, "allow_brokered_tier2": True}
         rec_bus = dict(prep_rec, payload={**prep_payload, "case_id": "case-demo-1", "action_class": "info_disclosure_request", "identity_mode": "real_name"})
         rec_cust = dict(ap_store.get(prep_custom["approval_id"]), payload={**(ap_store.get(prep_custom["approval_id"]).get("payload") or {}), "case_id": "case-demo-1", "action_class": "info_disclosure_request", "identity_mode": "real_name"})
         with patch.object(autopol, "_active_real_name_case", return_value={"id": "case-demo-1"}):
@@ -265,6 +264,7 @@ def _check_prepare_guards(check, root: Path, mgr):
     ok_checks = [
         prep_atts == ["申请人身份证明材料.jpg"],
         not any(k in prep_payload for k in ("agent_goal", "upload_map", "field_values")),
+        any("政府信息公开条例" in b for b in law_bodies),
         [Path(x).name for x in custom_umap.get("identity_proof", [])] == ["申请人身份证明材料.jpg"],
         ok_bus is True,
         ok_cust is False and "自定义网页操作" in why_cust,
