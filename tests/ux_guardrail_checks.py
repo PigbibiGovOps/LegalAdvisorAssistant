@@ -316,6 +316,7 @@ def _check_natural_progress_copy(check) -> None:
 def _check_blank_review30(check) -> None:
     import case_event_bus as bus
     import channel_adapters as ca
+    import deadline_watch as dw
     import petition_closures as pc
 
     today = dt.date(2027, 1, 2)
@@ -346,6 +347,21 @@ def _check_blank_review30(check) -> None:
     ev_by_ref = {e["case_ref"]: e for e in bus._build_events_from_watch(petition_alerts=alerts)}
     proc_ev = ev_by_ref.get("WT-DEMO-PROC-1", {})
     text_ev = ev_by_ref.get("WT-DEMO-TEXT-1", {})
+    late_snap = {"petitions": [dict(fresh_rows[0])]}
+    late_prev = {"petitions": [dict(prev_snap["petitions"][0])]}
+    late_alerts = ca.PetitionAdapter.summarize_petition_updates(
+        late_snap, prev_snapshot=late_prev, today=today, within_days=180, notify_state={"petitions": []},
+    )
+    pc.pending_closures(late_snap["petitions"], late_prev, late_alerts)
+    fake_pet = SimpleNamespace(
+        fetch_petition_detail=lambda rid: {
+            "ok": True, "record_id": rid, "blank_closure": False, "has_substantive_notice": True,
+            "timeline": [{"step": "已办结", "notice": "经核查，现书面答复处理意见如下。"}],
+            "notice_text": "经核查，现书面答复处理意见如下。", "reply_attachments": [], "reply_date": "2027-01-02",
+        }
+    )
+    with patch("petition_closures.reply_nature", return_value="substantive"):
+        reconciled, _ = pc.collect_details(fake_pet, late_snap, late_alerts, {}, dw._enrich_blank_closure_alerts)
     ok = all([
         "WT-DEMO-PSEUDO-1" not in by_ref,
         proc_al.get("verified_blank") is True,
@@ -357,8 +373,11 @@ def _check_blank_review30(check) -> None:
         not list(pc.worth_chasing([proc_al])),
         text_ev.get("verified_blank") is False,
         text_ev.get("event_type") == "petition_update",
+        late_snap["petitions"][0].get("closure") == "reply",
+        len(reconciled) == 1 and reconciled[0].get("closure") == "reply",
+        all(a.get("blank_milestone") != "review30" for a in reconciled),
     ])
-    check("UX-P2-6a review30保留已验证空白办结与涉法提示、过滤程序假办结且不误触发追催", ok, f"proc_ev={proc_ev} text_ev={text_ev}")
+    check("UX-P2-6a review30保留已验证空白办结、补答复时自动对账清理且过滤假办结", ok, f"proc_ev={proc_ev} rec={reconciled}")
 
 
 def _check_judicial_owner_guidance(check) -> None:

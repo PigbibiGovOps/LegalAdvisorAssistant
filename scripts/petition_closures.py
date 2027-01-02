@@ -424,7 +424,20 @@ def collect_details(pet, snap, alerts, prior, enrich):
             continue
         if prior.get(item["case_ref"]) != item["closure"]:
             results.append(item)
-    return results, failed
+    return _reconcile_blank_milestones(results, rows), failed
+
+
+def _reconcile_blank_milestones(results, rows):
+    """Drop stale review30 blank milestones once the same poll's detail read finds a reply or non-blank closure."""
+    by_rid = {str(r.get("record_id") or ""): r for r in rows.values() if r.get("record_id")}
+    kept = []
+    for al in results:
+        if al.get("blank_milestone") == "review30":
+            row = rows.get(str(al.get("case_ref") or al.get("petition_no") or "")) or by_rid.get(str(al.get("record_id") or ""))
+            if row and (row.get("closure") != "blank" or str(row.get("notice_text") or "").strip() or row.get("reply_attachments")):
+                continue
+        kept.append(al)
+    return kept
 
 
 def detail(pet, row, alert, enrich):
