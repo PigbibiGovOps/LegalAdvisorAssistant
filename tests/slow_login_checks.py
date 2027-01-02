@@ -326,6 +326,13 @@ def sms_captcha_and_verified(root, check):
     check("Form.verified honors built-in adapter._is_logged_in_page on same-origin second_factor page",
           f.verified("second_factor") is True)
 
+    def _unimplemented(self, p):
+        raise NotImplementedError
+    f.site.adapter = type("_StubAd", (), {"_is_logged_in_page": _unimplemented})()
+    f.success = lambda *a, **k: True
+    check("Form.verified falls back to generic verification when adapter probe raises NotImplementedError",
+          f.verified("home_unclear") is True)
+
 
 def run(root, check):
     diagnostics(root, check)

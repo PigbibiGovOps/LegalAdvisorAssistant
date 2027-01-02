@@ -391,9 +391,8 @@ class Form:
     def verified(self, kind):
         if self.confirmed:
             return True
-        adapter = getattr(self.site, "adapter", None)
-        if ((self.submitted or self.submission) and origin(self.page.url) == origin(self.site.requested_url)
-                and callable(getattr(adapter, "_is_logged_in_page", None)) and adapter._is_logged_in_page(self.page) is True):
+        if (origin(self.page.url) == origin(self.site.requested_url)
+                and login_feedback.adapter_verified(self.site, self.page, bool(self.submitted or self.submission))):
             return True
         if kind in login_feedback.CHALLENGE_KINDS or kind == "loading":
             return self.success(self.page)
