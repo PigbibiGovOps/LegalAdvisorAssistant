@@ -242,8 +242,8 @@ def _check_post_submit_and_alerts(check) -> None:
         live_rows=[{"apply_no": "200043202700000002", "organ": "广州市政务服务和数据管理局"}],
     )
     bad_mail = review_post_submit_receipt(
-        {"channel": "womail", "payload": {"to": ["a@demo.gov.cn"]}},
-        {"to": ["b@demo.gov.cn"], "verified_in_sent": False},
+        {"channel": "womail", "payload": {"to": ["a@example.gov.cn"]}},
+        {"to": ["b@example.gov.cn"], "verified_in_sent": False},
     )
     sent_alerts: list[str] = []
     out_bad = ao._handle_auto_sent_notification(
