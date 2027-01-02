@@ -1139,16 +1139,14 @@ def main() -> int:
                 os.environ["FOLLOWUPS_FILE"] = old_fu_env
 
         from adapters.gd_ysqgk_config import build_ysqgk_web_agent_inputs
-        y17_goal = ysq_ad17._default_ysqgk_agent_goal("示例省司法厅", "申请公开行政规范性文件备案审查目录")
         y17_f, y17_u = build_ysqgk_web_agent_inputs(rec_y17["payload"], "示例省司法厅", "申请公开行政规范性文件备案审查目录", {})
-        check(
-            "WA-17 CourtOnline自动绑定Muse与依申请公开保持纯净业务字段并按需合成回退goal，且commit成功后核销期限与待办",
-            "我的立案" in str(rec_c17["payload"].get("agent_goal") or "") and bool(rec_c17["payload"].get("upload_map"))
-            and not any(k in rec_y17["payload"] for k in ("agent_goal", "upload_map", "field_values"))
-            and "示例省司法厅" in y17_goal and bool(y17_f) and bool(y17_u)
-            and after_c17["deadlines"][0]["status"] == "done" and after_c17["next_actions"][0]["status"] == "done" and after_fu17["items"][0]["status"] == "done",
-            f"c17={rec_c17['payload']} y17={rec_y17['payload']} after_c17={after_c17} fu17={after_fu17}",
-        )
+        wa17_ok = all([
+            "我的立案" in str(rec_c17["payload"].get("agent_goal", "")), bool(rec_c17["payload"].get("upload_map")),
+            not ({"agent_goal", "upload_map", "field_values"} & set(rec_y17["payload"])),
+            "示例省司法厅" in ysq_ad17._default_ysqgk_agent_goal("示例省司法厅", "申请公开行政规范性文件备案审查目录"), bool(y17_f), bool(y17_u),
+            after_c17["deadlines"][0]["status"] == "done", after_c17["next_actions"][0]["status"] == "done", after_fu17["items"][0]["status"] == "done",
+        ])
+        check("WA-17 CourtOnline绑定Muse与依申请公开纯净业务载荷，commit后核销期限与待办", wa17_ok, f"c17={rec_c17['payload']} y17={rec_y17['payload']}")
 
         # WA-18: Portal category-hyphenated filenames and multi-step draft upload verification across wizard pages
         import form_review as fr_mod
