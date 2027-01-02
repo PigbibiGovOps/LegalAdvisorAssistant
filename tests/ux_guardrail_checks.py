@@ -313,6 +313,97 @@ def _check_natural_progress_copy(check) -> None:
     )
 
 
+def _check_blank_review30(check) -> None:
+    import case_event_bus as bus
+    import channel_adapters as ca
+    import petition_closures as pc
+
+    today = dt.date(2027, 1, 2)
+    fresh_rows = [
+        {"petition_no": "WT-DEMO-PROC-1", "record_id": "rec-proc-1", "status": "已办结/已答复",
+         "target_organ": "示例市人民检察院", "submitted_at": "2026-12-05", "closed_at": "2026-12-08",
+         "summary": "向示例市人民检察院提交民事检察监督申请"},
+        {"petition_no": "WT-DEMO-PSEUDO-1", "record_id": "rec-pseudo-1", "status": "已办结/已答复",
+         "target_organ": "示例市行政局", "submitted_at": "2026-12-05", "closed_at": "2026-12-08",
+         "summary": "程序受理假办结示例"},
+        {"petition_no": "WT-DEMO-TEXT-1", "record_id": "rec-text-1", "status": "已办结/已答复",
+         "target_organ": "示例区监管局", "submitted_at": "2026-12-05", "closed_at": "2026-12-08",
+         "summary": "带正文冲突标记示例", "closure": "blank", "verified_blank": True,
+         "notice_text": "经核查，现作出书面处理意见如下。"},
+    ]
+    prev_snap = {
+        "petitions": [
+            dict(fresh_rows[0], closure="blank", verified_blank=True, notice_text="", reply_date="2026-12-08"),
+            dict(fresh_rows[1], closure="pseudo_closure", verified_blank=False, notice_text="予以受理，将在60日内答复"),
+            dict(fresh_rows[2]),
+        ]
+    }
+    alerts = ca.PetitionAdapter.summarize_petition_updates(
+        {"petitions": fresh_rows}, prev_snapshot=prev_snap, today=today, within_days=180, notify_state={"petitions": []},
+    )
+    by_ref = {a["case_ref"]: a for a in alerts}
+    proc_al = by_ref.get("WT-DEMO-PROC-1", {})
+    ev_by_ref = {e["case_ref"]: e for e in bus._build_events_from_watch(petition_alerts=alerts)}
+    proc_ev = ev_by_ref.get("WT-DEMO-PROC-1", {})
+    text_ev = ev_by_ref.get("WT-DEMO-TEXT-1", {})
+    ok = all([
+        "WT-DEMO-PSEUDO-1" not in by_ref,
+        proc_al.get("verified_blank") is True,
+        proc_al.get("closure") == "blank",
+        "12309" in proc_al.get("summary", ""),
+        proc_ev.get("event_type") == "petition_blank_closure",
+        proc_ev.get("verified_blank") is True,
+        proc_ev.get("event_date") == "2026-12-08",
+        not list(pc.worth_chasing([proc_al])),
+        text_ev.get("verified_blank") is False,
+        text_ev.get("event_type") == "petition_update",
+    ])
+    check("UX-P2-6a review30保留已验证空白办结与涉法提示、过滤程序假办结且不误触发追催", ok, f"proc_ev={proc_ev} text_ev={text_ev}")
+
+
+def _check_judicial_owner_guidance(check) -> None:
+    import approval_store as aps
+    import matter_conversation as mc_chat
+    import matter_plan as mp
+    import matter_records as mr
+
+    today = dt.date(2027, 1, 2)
+    row = mr.portal_row({
+        "petition_no": "WT-DEMO-PROC-1", "record_id": "rec-proc-1", "status": "已办结/已答复",
+        "target_organ": "示例市人民检察院", "submitted_at": "2026-12-05", "closed_at": "2026-12-08",
+        "summary": "向示例市人民检察院提交民事检察监督申请", "closure": "blank", "verified_blank": True,
+        "notice_text": "", "reply_date": "2026-12-08", "is_judicial_litigation": True,
+    })
+    group, = mr.clustered([row])
+    info = mp.choose(mp.assess(group, today))
+    notes: list[str] = []
+    with tempfile.TemporaryDirectory() as td:
+        store = aps.ApprovalStore(Path(td) / "approvals")
+        state = dict(log=[], plans={}, signals={}, proposals={}, history={})
+        mc_chat.proposal(info, lambda m: (notes.append(m), True)[1], state)
+        draft = state["proposals"].get(group["key"], {})
+        rendered = mc_chat.prepare(draft, store)
+        no_pending = not store.list_records()
+    court_info = dict(info, organ="示例市中级人民法院", subject="向示例市中级人民法院申请审判监督", request="向示例市中级人民法院申请审判监督")
+    court_body, court_err = mc_chat.owner_draft(court_info, "")
+    ok = all([
+        info.get("reason") == "owner_only",
+        info.get("means") == "decision",
+        info.get("score") == 0,
+        len(notes) == 1,
+        "涉法涉诉" in (notes[0] if notes else ""),
+        draft.get("error") == "judicial_channel",
+        "12309" in rendered,
+        "空白办结" in rendered,
+        "不适用行政复议" in rendered,
+        no_pending,
+        court_err == "judicial_channel",
+        "人民法院在线服务" in court_body,
+        "审务督察" in court_body,
+    ])
+    check("UX-P2-6b 司法检察空白办结守住owner_only硬红线并输出专用渠道建议", ok, f"draft={draft} court={court_err}")
+
+
 def run(check) -> None:
     _check_chat_login_notifiers(check)
     _check_broker_and_web_autonomous_guard(check)
@@ -323,3 +414,5 @@ def run(check) -> None:
     _check_continuation_and_nudge_context(check)
     _check_waiting_receipts_sms_and_watch_mute(check)
     _check_natural_progress_copy(check)
+    _check_blank_review30(check)
+    _check_judicial_owner_guidance(check)

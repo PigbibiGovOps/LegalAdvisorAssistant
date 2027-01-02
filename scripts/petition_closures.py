@@ -208,8 +208,18 @@ def _blank(detail, timeline):
 
 
 def verified_blank(alert):
-    return (alert.get("closure") == "blank" and bool(alert.get("record_id")) and not alert.get("notify_immediate")
-            and classification(alert) == "blank")
+    if alert.get("closure") != "blank" or not alert.get("record_id"):
+        return False
+    if not alert.get("notify_immediate") and classification(alert) == "blank":
+        return True
+    return (
+        alert.get("blank_milestone") == "review30"
+        and alert.get("verified_blank") is True
+        and alert.get("blank_closure") is True
+        and not str(alert.get("notice_text") or "").strip()
+        and not alert.get("reply_attachments")
+        and not alert.get("has_substantive_notice")
+    )
 
 
 def worth_chasing(alerts):
@@ -217,6 +227,8 @@ def worth_chasing(alerts):
     import submission_index
     items = submission_index.watch_index(preview=True)
     for alert in filter(verified_blank, alerts):
+        if alert.get("notify_immediate") or alert.get("blank_milestone"):
+            continue
         own = submission_index.lookup(items, alert) or {}
         if re.search("空白办结程序违规督办|履职进度监督", f"{own.get('subject', '')} {alert.get('subject', '')}"):
             alert.update(auto_skip_reason="own_chaser", notify_immediate=False)
@@ -462,6 +474,89 @@ def migrate_unverified(events) -> set[str]:
             if event.get("event_key"):
                 upgraded_keys.add(str(event["event_key"]))
     return upgraded_keys
+
+
+_JUDICIAL_RE = re.compile(r"法院|仲裁|律协|律师协会|检察院|政法委|司法厅|涉法涉诉")
+
+
+def index_rows(snapshot):
+    return {
+        str(x.get("petition_no") or x.get("record_id") or ""): x
+        for x in ((snapshot or {}).get("petitions") or [])
+        if isinstance(x, dict)
+    }
+
+
+def _row_val(item, prior, key, default=""):
+    val = item.get(key)
+    return val if val not in (None, "", []) else prior.get(key, default)
+
+
+def _blank_review_state(item, prev_row, closed_at):
+    same = isinstance(prev_row, dict) and (not closed_at or prev_row.get("closed_at") in ("", None, closed_at))
+    prior = prev_row if same else {}
+    closure = str(_row_val(item, prior, "closure")).strip()
+    has_reply = bool(
+        str(_row_val(item, prior, "notice_text")).strip()
+        or _row_val(item, prior, "reply_attachments", [])
+        or item.get("has_substantive_notice")
+    )
+    rid = str(_row_val(item, prior, "record_id")).strip()
+    verified = bool(
+        closure == "blank"
+        and rid
+        and not has_reply
+        and (item.get("verified_blank") is True or prior.get("verified_blank") is True)
+    )
+    return prior, closure, has_reply, rid, verified
+
+
+def _review30_blank_summary(summ, closed_at, probe):
+    if "检察" in probe:
+        return (
+            f"{summ}在 {closed_at} 空白办结了这件信访（详情未见书面答复或附件），距办结已近 30 日。"
+            "检察机关不适用行政复议或政府信息公开，请决定是否通过 12309 中国检察网或上级检察院控告申诉部门正式提交，并附空白办结记录要求书面告知。"
+        )
+    if "法院" in probe:
+        return (
+            f"{summ}在 {closed_at} 空白办结了这件信访（详情未见书面答复或附件），距办结已近 30 日。"
+            "法院涉诉事项不适用行政复议或政府信息公开，请决定是否通过人民法院在线服务或上级法院审务督察渠道正式提交，并附空白办结记录。"
+        )
+    if _JUDICIAL_RE.search(probe):
+        return (
+            f"{summ}在 {closed_at} 空白办结了这件信访（详情未见书面答复或附件），距办结已近 30 日。"
+            "涉法涉诉事项不适用普通信访自动催办，请结合法定监督渠道决定下一步，并留存空白办结记录。"
+        )
+    return (
+        f"{summ}在 {closed_at} 空白办结了这件信访（详情未见书面答复或附件），距办结已近 30 日。"
+        "尚无书面答复可起算复查期，如仍未收到书面处理意见，可凭空白办结记录申请上级督办或公开办理记录。"
+    )
+
+
+def review30_milestone(item, prev_row, summ, closed_at):
+    """Build the 25-30 day closure milestone while preserving verified blank-closure state."""
+    prior, closure, has_reply, rid, verified = _blank_review_state(item, prev_row, closed_at)
+    if closure in ("pseudo_closure", "procedural"):
+        return "", "", {}
+    if verified:
+        probe = f"{summ} {item.get('summary') or item.get('subject') or ''}"
+        extra = dict(
+            closure="blank", verified_blank=True, blank_closure=True, blank_milestone="review30",
+            record_id=rid, closed_at=closed_at, reply_date=str(_row_val(item, prior, "reply_date", closed_at)).strip(),
+            notice_text="", reply_attachments=[], is_judicial_litigation=bool(_JUDICIAL_RE.search(probe)),
+        )
+        return "信访空白办结30日窗口临近", _review30_blank_summary(summ, closed_at, probe), extra
+    if closure == "blank" and not has_reply:
+        return (
+            "信访30日复查期临近",
+            f"{summ}在 {closed_at} 办结了这件信访，但尚未核实到书面答复原文。请先核对详情页和附件，确认是否需要复查或索要书面处理意见。",
+            {"closed_at": closed_at},
+        )
+    return (
+        "信访30日复查期临近",
+        f"{summ}在 {closed_at} 办结了这件信访。请尽快核对收到答复的日期，看看是否需要复查。",
+        {"closed_at": closed_at},
+    )
 
 
 def owner_summary(item):

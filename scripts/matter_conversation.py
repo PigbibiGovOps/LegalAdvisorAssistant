@@ -20,7 +20,7 @@ REASONS = dict(within_period="对方还在法定办理期内", owner_step="还�
                paused="你已暂停自动提交", anonymous="这是匿名事项", low_benefit="再催一次对你帮助不大",
                quota="当晚已有其他提交安排", policy="这一步不在授权范围内", deferred="当晚有更紧迫的事",
                baseline="正在核对以前的办理记录", failed="这次未能确认送达", stale="提交前记录有变化",
-               silent="这周的草稿还没通过核对")
+               silent="这周的草稿还没通过核对", judicial_channel="涉法涉诉事项需走专用司法/检察渠道并由你决定")
 SENT = dict(progress="已经向承办单位询问办理情况", supervision="已经请有关机关督办", disclosure="已经申请公开办理记录")
 
 
@@ -90,6 +90,8 @@ def offer(notify, message, key):
 
 def offer_text(means, label, until, error):
     if means == "decision":
+        if error == "judicial_channel":
+            return "涉法涉诉事项不走自动催办，需要你定专用渠道。要看看处理建议吗？"
         return "下一步要你来定。要一起看看怎么办吗？"
     year, month, day = (until or "0-0-0").split("-")
     last = f"，最晚{year}年{int(month)}月{int(day)}日" if until else ""
@@ -120,6 +122,35 @@ def proposal(info, notify, state):
         record(state, info, "owner_only", "asked")
 
 
+def _judicial_guidance(info, excerpt):
+    organ = str(info.get("organ") or "")
+    probe = f"{organ} {info.get('subject', '')} {info.get('request', '')}"
+    is_blank = info.get("outcome") == "blank" or any(r.get("verified_blank") for r in info.get("rows", []))
+    closed = plan.closure_date(info)
+    status_note = (
+        f"该件在{closed}显示办结但详情未见书面答复或附件（空白办结）。" if is_blank and closed
+        else "该件办结后仍未见书面答复（空白办结）。" if is_blank
+        else {"evasive": "对方回复未说清实质处理结果。", "repeat": "对方按重复事项处理。"}.get(info.get("outcome"), "")
+    )
+    head = f"你在{info['submitted']}向{organ}提出的原请求是“{excerpt}”。{status_note}"
+    if "检察" in probe:
+        return (
+            head + "检察机关不适用行政复议或《政府信息公开条例》，系统不会自动提交催办或公开申请。"
+            "建议由你定夺：1）通过「12309 中国检察网」或向上一级人民检察院控告申诉检察部门正式提交对应监督申请材料；"
+            "2）一并附上空白办结记录，要求依法出具书面受理或处理告知。需要我按人工确认流程准备材料时直接告诉我。"
+        )
+    if "法院" in probe:
+        return (
+            head + "人民法院不适用行政复议或政府信息公开，系统不会自动提交。"
+            "建议由你定夺：1）通过「人民法院在线服务」或上级法院立案/审判监督窗口正式递交材料；"
+            "2）如涉程序拖延或空白办结，可留存记录并通过上级法院审务督察渠道反映。需要我按人工确认流程准备确认卡时直接告诉我。"
+        )
+    return (
+        head + "该事项属于涉法涉诉或专项监督渠道，不适用普通行政自动催办，系统不会自行提交。"
+        "请结合对应法定监督渠道决定下一步，确定渠道后告诉我，我再按人工确认流程准备材料。"
+    )
+
+
 def owner_draft(info, target):
     import matter_letters as letters
 
@@ -128,6 +159,8 @@ def owner_draft(info, target):
         body, error = letters.draft(dict(info, target=target or info["organ"], channel="owner", remedy_basis=basis))
         if body:
             return body, ""
+    elif plan.JUDICIAL.search(info.get("organ", "")) or any(r.get("is_judicial_litigation") for r in info.get("rows", [])):
+        return _judicial_guidance(info, letters.request_excerpt(info)), "judicial_channel"
     else:
         error = "no_route"
     # An outline remains private and cannot be prepared as a submission.
