@@ -146,6 +146,17 @@ def parse_options(args, grammar):
     return options
 
 
+def _check_court_drafts_cleanup(options):
+    action_val = next((v for f, _, v in options if f == "--action"), "list")
+    has_dry_run = any(f == "--dry-run" for f, _, _ in options)
+    if action_val != "cleanup" or has_dry_run:
+        return
+    court_val = next((v.strip() for f, _, v in options if f == "--court"), "")
+    keep_raw = next((v.strip() for f, _, v in options if f == "--keep"), "")
+    if not (court_val and re.fullmatch(r"[1-9][0-9]*", keep_raw)):
+        raise Refused("隔离模式下正式清理法院立案草稿须显式指定 --court <法院名> 与 --keep <正整数>=1>，否则仅允许 --dry-run 预览。")
+
+
 def operation(tool, argv):
     if not isinstance(tool, str) or not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
         raise Refused("工具名称或参数格式无效。")
@@ -155,10 +166,7 @@ def operation(tool, argv):
         args = [re.sub(r"^-q(?==|$)", "--query", arg) for arg in args]
     options = parse_options(args, TABLE[tool][verb])
     if tool == "advisor_ops" and verb == "court-drafts":
-        action_val = next((v for f, _, v in options if f == "--action"), "list")
-        has_dry_run = any(f == "--dry-run" for f, _, _ in options)
-        if action_val == "cleanup" and not has_dry_run:
-            raise Refused("隔离模式下清理法院立案草稿仅允许 --dry-run 预览，正式删除请由主机侧确认执行。")
+        _check_court_drafts_cleanup(options)
     if verb in LOGIN:
         for flag, _, value in options:
             if flag == "--ttl" and not (re.fullmatch(r"[0-9]{1,3}", value) and 60 <= int(value) <= 600):

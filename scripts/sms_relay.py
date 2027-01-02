@@ -92,6 +92,18 @@ CHANNEL_SMS_DEFAULTS: dict[str, dict[str, Any]] = {
         "preset": "gdla-bar-submit",
         "keywords": ("律师协会", "广东省律师协会", "律协", "投诉受理"),
     },
+    "12309": {
+        "preset": "12309-sms",
+        "keywords": ("12309", "检察", "检察院", "中国检察网", "检察服务"),
+    },
+    "12388": {
+        "preset": "login-code",
+        "keywords": ("12388", "纪检", "监察", "纪委", "举报"),
+    },
+    "12389": {
+        "preset": "login-code",
+        "keywords": ("12389", "公安", "警务督察", "督察", "举报"),
+    },
 }
 
 OTP_PATTERNS = (
@@ -276,6 +288,70 @@ class Hold:
             self._call("release", lease_id=lease, code_read=read)
 
 
+def normalize_lease_words(
+    channel: str,
+    keywords: tuple[str, ...] | list[str] = (),
+) -> tuple[str, ...]:
+    """Normalize deduplicated intercept words for universal login-code leases."""
+    raw = tuple(keywords) or tuple(CHANNEL_SMS_DEFAULTS.get(channel, {}).get("keywords", ())) or (channel,)
+    return tuple(dict.fromkeys(w.strip() for w in raw if isinstance(w, str) and 2 <= len(w.strip()) <= 64))[:40]
+
+
+def mark_lease_code_read(lease_info: Any, code: Any) -> None:
+    """Record whether an OTP was read so login-code release suppresses PushPlus push."""
+    if isinstance(lease_info, dict):
+        lease_info["code_read"] = bool(code)
+
+
+def _acquire_lease_with_fallback(
+    resolved_preset: str,
+    effective_ttl: int,
+    fallback_words: tuple[str, ...],
+    env: dict[str, str] | os._Environ[str],
+    opener: Callable[..., Any],
+) -> tuple[str, dict[str, Any]]:
+    words_arg = fallback_words if resolved_preset == HOLD_PRESET else ()
+    try:
+        info = manage_intercept_lease(
+            "acquire", resolved_preset, ttl_seconds=effective_ttl, env=env, opener=opener, words=words_arg
+        )
+        return resolved_preset, info
+    except SmsRelayAuthError:
+        raise
+    except SmsRelayError as exc:
+        if resolved_preset == HOLD_PRESET or not fallback_words or "HTTP 400" not in str(exc):
+            raise
+        info = manage_intercept_lease(
+            "acquire", HOLD_PRESET, ttl_seconds=effective_ttl, env=env, opener=opener, words=fallback_words
+        )
+        if isinstance(info, dict):
+            info = {**info, "requested_preset": resolved_preset, "fallback_preset": HOLD_PRESET}
+        return HOLD_PRESET, info
+
+
+def _release_lease_quietly(
+    active_preset: str,
+    info: Any,
+    is_auto: bool,
+    env: dict[str, str] | os._Environ[str],
+    opener: Callable[..., Any],
+) -> None:
+    if not isinstance(info, dict) or info.get("skipped"):
+        return
+    try:
+        manage_intercept_lease(
+            "release",
+            active_preset,
+            lease_id=str(info["lease_id"]),
+            env=env,
+            opener=opener,
+            code_read=bool(info.get("code_read", is_auto)) if active_preset == HOLD_PRESET else False,
+        )
+    except Exception:
+        # Never mask primary auth error; lease also expires via TTL.
+        pass
+
+
 @contextlib.contextmanager
 def silent_sms_lease(
     channel: str,
@@ -285,8 +361,9 @@ def silent_sms_lease(
     env: dict[str, str] | os._Environ[str] = os.environ,
     opener: Callable[..., Any] = urllib.request.urlopen,
     autonomous: bool | None = None,
+    keywords: tuple[str, ...] | list[str] = (),
 ) -> Iterator[dict[str, Any]]:
-    """Acquire a silent intercept lease for the channel and always release it on exit."""
+    """Acquire a silent intercept lease with automatic HTTP 400 login-code fallback."""
     channel_env_preset = str(env.get(f"{channel.upper()}_SMS_PRESET", "")).strip()
     resolved_preset = preset or channel_env_preset or str(env.get("PUSHPLUS_INTERCEPT_PRESET", "")).strip() or (
         CHANNEL_SMS_DEFAULTS.get(channel, {}).get("preset") or f"{channel}-login"
@@ -297,28 +374,12 @@ def silent_sms_lease(
         if is_auto
         else max(MIN_LEASE_TTL, int(ttl_seconds))
     )
-    info = manage_intercept_lease(
-        "acquire",
-        resolved_preset,
-        ttl_seconds=effective_ttl,
-        env=env,
-        opener=opener,
-    )
+    fallback_words = normalize_lease_words(channel, keywords)
+    active_preset, info = _acquire_lease_with_fallback(resolved_preset, effective_ttl, fallback_words, env, opener)
     try:
         yield info
     finally:
-        if not info.get("skipped"):
-            try:
-                manage_intercept_lease(
-                    "release",
-                    resolved_preset,
-                    lease_id=str(info["lease_id"]),
-                    env=env,
-                    opener=opener,
-                )
-            except Exception:
-                # Never mask primary auth error; lease also expires via TTL.
-                pass
+        _release_lease_quietly(active_preset, info, is_auto, env, opener)
 
 
 def _parse_messages(raw_body: str) -> list[dict[str, Any]]:

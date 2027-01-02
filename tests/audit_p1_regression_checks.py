@@ -45,6 +45,25 @@ def _synthetic_id18(prefix17: str = "11010119900101123") -> str:
     return prefix17 + chk
 
 
+def _broker_cleanup_guard_ok() -> tuple[bool, str]:
+    def _refused(argv: list[str]) -> bool:
+        try:
+            broker_policy.operation("advisor_ops", argv)
+            return False
+        except broker_policy.Refused:
+            return True
+
+    bare = _refused(["court-drafts", "--action", "cleanup"])
+    keep0 = _refused(["court-drafts", "--action", "cleanup", "--court", "示例一区法院", "--keep", "0"])
+    nocourt = _refused(["court-drafts", "--action", "cleanup", "--keep", "1"])
+    scoped = (
+        broker_policy.operation("advisor_ops", ["court-drafts", "--action", "cleanup", "--court", "示例一区法院", "--keep", "1"]).verb
+        == "court-drafts"
+    )
+    dry = broker_policy.operation("advisor_ops", ["court-drafts", "--action", "cleanup", "--dry-run"]).verb == "court-drafts"
+    return (bare and keep0 and nocourt and scoped and dry), f"bare={bare} keep0={keep0} nocourt={nocourt} scoped={scoped} dry={dry}"
+
+
 def run(check) -> None:
     repo_root = Path(__file__).resolve().parent.parent
     syn_phone = "1" + "38" + "00138000"
@@ -85,13 +104,8 @@ def run(check) -> None:
             f"errs_att={errs_att} lit_blocked={lit_blocked}",
         )
 
-    # P1-3: Broker blocks non-dry-run court-drafts cleanup, groups drafts per case+parties, and gates submitted reconciliation
-    cleanup_refused = False
-    try:
-        broker_policy.operation("advisor_ops", ["court-drafts", "--action", "cleanup"])
-    except broker_policy.Refused:
-        cleanup_refused = True
-    dry_allowed = broker_policy.operation("advisor_ops", ["court-drafts", "--action", "cleanup", "--dry-run"]).verb == "court-drafts"
+    # P1-3: Broker blocks bare non-dry-run court-drafts cleanup (allows scoped --court + --keep >= 1), groups drafts per case+parties, and gates submitted reconciliation
+    cleanup_guard_ok, cleanup_detail = _broker_cleanup_guard_ok()
 
     drafts = [
         {"status": "待提交", "court": "示例一区法院", "cause": "合同纠纷", "title": "甲诉乙", "parties": "甲、乙", "updated_at": "2026-12-29"},
@@ -114,14 +128,13 @@ def run(check) -> None:
         store.approve(card_rec["approval_id"], confirm_code=card_rec["confirm_code"])
         resolved_sub = store.get(rec["approval_id"])["status"] == "SUBMITTED"
         check(
-            "AUDIT-P1-3 隔离模式禁非dry-run删草稿、立案草稿按(法院,案由,标题,参与人)分组防误删且submitted核销须4位码确认",
-            cleanup_refused
-            and dry_allowed
+            "AUDIT-P1-3 隔离模式禁裸删草稿/keep=0(仅放行明确--court且--keep>=1或--dry-run)、立案草稿按(法院,案由,标题,参与人)分组防误删且submitted核销须4位码确认",
+            cleanup_guard_ok
             and len(kept_d) == 2
             and len(del_d) == 1
             and still_unknown
             and resolved_sub,
-            f"cleanup_refused={cleanup_refused} kept={len(kept_d)} del={len(del_d)} unknown={still_unknown} sub={resolved_sub}",
+            f"{cleanup_detail} kept={len(kept_d)} del={len(del_d)} unknown={still_unknown} sub={resolved_sub}",
         )
 
     # P1-4: Non-upload step carrying `files` is hashed/rejected & commit-time field value mismatch is a blocking problem

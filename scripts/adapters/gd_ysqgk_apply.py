@@ -178,7 +178,7 @@ def _acquire_sms_lease(stack: ExitStack, channel_id: str, words: tuple[str, ...]
     preset = str(env.get("GD_YSQGK_SMS_PRESET") or "guangdong-sso-auth").strip()
     try:
         info = stack.enter_context(
-            sr.silent_sms_lease(channel_id, preset=preset, ttl_seconds=60, autonomous=True, env=env)
+            sr.silent_sms_lease(channel_id, preset=preset, ttl_seconds=60, autonomous=True, env=env, keywords=words)
         )
         return not (info or {}).get("skipped")
     except sr.SmsRelayError:

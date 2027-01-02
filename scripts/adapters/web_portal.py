@@ -98,22 +98,23 @@ class WebPortalAdapter(BaseChannelAdapter):
     _has_submit = staticmethod(has_submit)
 
     @classmethod
-    def validate_submission(cls, payload: dict[str, Any]) -> None:
+    def validate_submission(cls, payload: dict[str, Any], *, channel: str = "") -> None:
         from autonomy_submission import is_gov_portal_business_payload
         try:
             validate_spec_host(payload)
         except aps.ApprovalError as exc:
             raise AdapterError(str(exc)) from exc
+        eff_channel = str(channel or cls.channel_id or "").strip()
         if (
             not cls._has_submit(cls._bound_spec(payload))
             and not str(payload.get("agent_goal") or "").strip()
-            and not is_gov_portal_business_payload(payload)
+            and not is_gov_portal_business_payload(payload, channel=eff_channel)
         ):
             raise AdapterError("请提供 agent_goal 或绑定含提交步骤的预填方案")
 
     @prepared_files
     def prepare(self, payload: dict[str, Any]) -> dict[str, Any]:
-        self.validate_submission(payload)
+        self.validate_submission(payload, channel=self.channel_id)
         report = self._run_gate_check(payload)
         if not report["passed"]:
             raise AdapterError("硬门禁未通过：\n- " + "\n- ".join(report["errors"]))
@@ -219,18 +220,11 @@ class WebPortalAdapter(BaseChannelAdapter):
             finally:
                 ctx.close()
 
-    @file_scope
-    def commit(
-        self,
-        approval_id: str,
-        *,
-        agent_runner_fn: Callable[..., dict[str, Any]] | None = None,
-    ) -> dict[str, Any]:
-        from autonomy_submission import gov_portal_submission, is_gov_portal_business_payload
-        rec = execution_record(self.approvals.verify_ready_for_commit, approval_id)
+    def _resolve_commit_target(self, rec: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None, str, bool]:
+        from autonomy_submission import DEFAULT_OFFICIAL_PORTAL_URLS, gov_portal_submission, is_gov_portal_business_payload
         payload = rec.get("payload") or {}
         if rec.get("approved_by") == "autonomy:B" or (
-            is_gov_portal_business_payload(payload)
+            is_gov_portal_business_payload(payload, channel=self.channel_id)
             and not self._has_submit(self._bound_spec(payload))
             and not str(payload.get("agent_goal") or "").strip()
         ):
@@ -239,9 +233,20 @@ class WebPortalAdapter(BaseChannelAdapter):
         portal_url = str(
             payload.get("portal_url")
             or (spec.get("portal_url") or spec.get("url") if isinstance(spec, dict) else "")
+            or DEFAULT_OFFICIAL_PORTAL_URLS.get(self.channel_id, "")
             or ""
         )
-        has_spec_submit = self._has_submit(spec)
+        return payload, spec, portal_url, self._has_submit(spec)
+
+    @file_scope
+    def commit(
+        self,
+        approval_id: str,
+        *,
+        agent_runner_fn: Callable[..., dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        rec = execution_record(self.approvals.verify_ready_for_commit, approval_id)
+        payload, spec, portal_url, has_spec_submit = self._resolve_commit_target(rec)
         if not has_spec_submit and not str(payload.get("agent_goal") or "").strip():
             self.approvals.cancel(approval_id, reason="这份需要重新准备")
             raise AdapterError("这份需要重新准备")

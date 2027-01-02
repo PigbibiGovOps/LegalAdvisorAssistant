@@ -2143,18 +2143,16 @@ def run_prefill_auto_submit(
                     return challenge_store.try_consume_code(challenge_id)
                 return None
 
-            otp: str | None = None
+            otp, lease_info = None, None
             try:
                 with contextlib.ExitStack() as stack:
                     if has_relay:
                         try:
-                            stack.enter_context(sr.silent_sms_lease(channel, preset=sms_cfg["sms_preset"], env=env, **opener_kw))
+                            lease_info = stack.enter_context(sr.silent_sms_lease(channel, preset=sms_cfg["sms_preset"], env=env, keywords=tuple(sms_cfg["sms_keywords"]), **opener_kw))
                         except Exception as exc:
-                            # The relay rejected this preset (HTTP 400) or is unreachable:
-                            # degrade to a Telegram reply instead of aborting the submission.
+                            # Degrade to a Telegram reply when the relay rejects the preset or is unreachable.
                             has_relay = False
                             prefill_report["sms_relay_error"] = str(exc)[:120]
-
                     since_ms = int(time.time() * 1000) - 2000
                     page.locator(sms_cfg["send_button_selector"]).first.click(timeout=15000)
                     page.wait_for_timeout(1500)
@@ -2171,6 +2169,7 @@ def run_prefill_auto_submit(
                             override_code_fn=_combined_override,
                             **opener_kw,
                         )
+                        sr.mark_lease_code_read(lease_info, otp)
                     else:
                         otp = _combined_override()
 

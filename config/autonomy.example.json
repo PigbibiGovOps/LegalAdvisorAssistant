@@ -2,7 +2,19 @@
   "version": 1,
   "enabled": false,
   "trial_until": "",
-  "channels": ["womail", "12315", "petition", "hotline12345", "gd_ysqgk", "web_portal", "petition_national"],
+  "channels": [
+    "womail",
+    "12315",
+    "petition",
+    "hotline12345",
+    "gd_ysqgk",
+    "web_portal",
+    "petition_national",
+    "12309",
+    "12388",
+    "12389",
+    "court_online"
+  ],
   "actions": [
     "routine_inquiry",
     "document_request",
@@ -11,6 +23,12 @@
     "info_disclosure_request",
     "deflection_rebuttal_email",
     "procedural_supplement",
+    "procuratorate_procedural_supervision",
+    "discipline_supervision",
+    "police_supervision",
+    "dossier_reading_request",
+    "petition_evaluate",
+    "petition_review",
     "samr_12315_report",
     "hotline_12345_complaint"
   ],
@@ -20,5 +38,6 @@
   "allow_attachments": false,
   "allow_cc_bcc": false,
   "allow_case_verified_mailboxes": false,
+  "allow_route_discovered_gov_mailboxes": false,
   "allow_brokered_tier2": false
 }

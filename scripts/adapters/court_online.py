@@ -12,6 +12,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any
+from . import court_dossier as cd
 from zoneinfo import ZoneInfo
 
 _COURT_TZ = ZoneInfo(os.environ.get("LEGAL_TZ", "Asia/Shanghai"))
@@ -2165,11 +2166,7 @@ class CourtOnlineAdapter(BaseChannelAdapter):
         )
         target_url = str(payload.get("portal_url") or self.portal_url)
         field_values = {str(k): str(v) for k, v in (payload.get("field_values") or {}).items()}
-        upload_map = {
-            str(k): [str(p) for p in v]
-            for k, v in (payload.get("upload_map") or {}).items()
-            if isinstance(v, list)
-        }
+        upload_map = cd.resolve_upload_map(payload)
         chrome_bin = sm.resolve_chromium_bin()
         with self.sessions.profile_lock(self.channel_id) as profile, sync_playwright() as pw:
             ctx = pw.chromium.launch_persistent_context(
@@ -2246,19 +2243,9 @@ class CourtOnlineAdapter(BaseChannelAdapter):
                     f"请统一使用法定受案法院全称「{court_name}」或「贵院」"
                 )
 
-        payload = dict(payload)
-        if not payload.get("prefill_spec_json") and not str(payload.get("agent_goal") or "").strip():
-            payload["agent_goal"] = self._default_court_agent_goal(payload, court_name, case_summary)
-        if not payload.get("upload_map"):
-            docs_l = [str(p) for p in (payload.get("docs") or []) if str(p).strip()]
-            atts_l = [str(p) for p in (payload.get("attachments") or []) if str(p).strip()]
-            umap_auto: dict[str, list[str]] = {}
-            if docs_l:
-                umap_auto["main_pleading"] = docs_l
-            if atts_l:
-                umap_auto["supporting_materials"] = atts_l
-            if umap_auto:
-                payload["upload_map"] = umap_auto
+        payload = cd.apply_court_defaults(
+            payload, self._default_court_agent_goal, court_name, case_summary, skip_for_dossier=True
+        )
 
         gate_report = self._run_gate_check(payload)
         if not gate_report["passed"]:
@@ -2266,7 +2253,10 @@ class CourtOnlineAdapter(BaseChannelAdapter):
 
         preview_shot = str(payload.get("preview_screenshot") or "").strip()
         if payload.get("live_prefill") and not preview_shot:
-            preview_shot = self._run_live_court_prefill(payload)
+            prefill_payload = cd.apply_court_defaults(
+                payload, self._default_court_agent_goal, court_name, case_summary, skip_for_dossier=False
+            )
+            preview_shot = self._run_live_court_prefill(prefill_payload)
 
         record = self.approvals.create(
             channel=self.channel_id,
@@ -2401,12 +2391,7 @@ class CourtOnlineAdapter(BaseChannelAdapter):
         meta = self._ensure_live_auth_for_ops()
         if meta.get("status") != "AUTH_OK":
             raise PreSubmissionError(f"人民法院在线服务会话未就绪（{meta.get('status')}），请先完成登录验证后再提交")
-        agent_goal = str(payload.get("agent_goal") or "").strip()
-        if not agent_goal:
-            raise PreSubmissionError(
-                "实时网页表单提交需要 prefill_spec_json 或 agent_goal；"
-                "请先在会话中绑定预填草稿或提供 agent_goal 交由视觉 WebAgentRunner 执行。"
-            )
+        agent_goal = cd.resolve_commit_goal(payload, self._default_court_agent_goal, PreSubmissionError)
         agent_goal = re.sub(
             r"[，,；;。]*\s*(?:严格)?(?:停在|推进至)?最终提交按钮前(?:暂停|并截取[^。；]*?)?(?:（未获授权[^）]*）)?",
             "",
@@ -2439,11 +2424,7 @@ class CourtOnlineAdapter(BaseChannelAdapter):
         )
         target_url = str(payload.get("portal_url") or self.portal_url)
         field_values = {str(k): str(v) for k, v in (payload.get("field_values") or {}).items()}
-        upload_map = {
-            str(k): [str(p) for p in v]
-            for k, v in (payload.get("upload_map") or {}).items()
-            if isinstance(v, list)
-        }
+        upload_map = cd.resolve_upload_map(payload)
         chrome_bin = sm.resolve_chromium_bin()
         with self.sessions.profile_lock(self.channel_id) as profile, sync_playwright() as pw:
             ctx = pw.chromium.launch_persistent_context(

@@ -18,7 +18,7 @@ import portal_login as pl  # noqa: E402
 import session_manager as sm  # noqa: E402
 import sms_relay as sr  # noqa: E402
 import telegram_agy_bridge as bridge  # noqa: E402
-import automatic_login_checks
+import automatic_login_checks, sms_fallback_checks
 from submission_content import petition_form
 from trusted_boundary_checks import browser_locator
 from approval_interface_checks import check_prepare_cli, rejects_interactive
@@ -1268,7 +1268,7 @@ def run_tests() -> None:
             and "poll_since_ms = max(0, since_ms - 65000)" in wo_src40,
             "womail-2fa-dom-selectors",
         )
-
+        sms_fallback_checks.run(repo_root, check)
         automatic_login_checks.run(tmp, check)
 
     passed = sum(1 for _, ok, _ in results if ok)

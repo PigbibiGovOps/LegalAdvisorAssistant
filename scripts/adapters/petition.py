@@ -13,6 +13,7 @@ from typing import Any
 from petition_window import today_in_china, date as _parse_date_ymd, STATUS, expired
 from petition_closures import baseline_row, closed, index_rows, review30_milestone, PetitionList, browser, load_detail, session
 from approval_web_payload import petition_uses_web_plan
+from . import petition_eval as pe
 from .web_portal import WebPortalAdapter
 from petition_form_fields import _infer_gd_petition_category, _normalize_gd_category_token, fill_category, fill_location, matches_choices
 from approval_files import execution_record, file_scope, prepared_files
@@ -48,11 +49,7 @@ def _petition_quota_used_today(store: aps.ApprovalStore, *, exclude_id: str = ""
     except Exception:
         return False
     for rec in records:
-        if str(rec.get("channel") or "") != "petition":
-            continue
-        if exclude_id and str(rec.get("approval_id") or "") == exclude_id:
-            continue
-        if str(rec.get("status") or "") not in {"SUBMITTED", "SUBMISSION_UNKNOWN"}:
+        if not pe.is_quota_record(rec, exclude_id):
             continue
         ts_raw = rec.get("committed_at") or rec.get("created_at") or 0
         try:
@@ -1056,18 +1053,12 @@ class PetitionAdapter(BaseChannelAdapter):
         """Run strict petition gates (<=19-char filename, no underscore/digit prefix, <=2000-char body) and route by region/level."""
         if channel_login.anonymous(payload):
             raise AdapterError("网上信访依法须通过统一身份认证实名提交，不支持匿名模式（防止以实名账号误交匿名件）；如需匿名反映请改用 12345 渠道。")
-        organ = str(payload.get("target_organ") or payload.get("organ_name") or "").strip()
-        summary = str(payload.get("summary") or "").strip()
-        if not organ:
-            raise AdapterError("网上信访预填失败：缺少目标受理机关 target_organ")
-        if not summary:
-            raise AdapterError("网上信访预填失败：缺少核心反映摘要 summary")
-
         portal = resolve_petition_portal(
             region=str(payload.get("region") or self.region),
             level=str(payload.get("level") or self.level),
-            target_organ=organ,
+            target_organ=str(payload.get("target_organ") or payload.get("organ_name") or "").strip(),
         )
+        organ, summary, target_label, is_evaluate = pe.resolve_prepare_meta(payload, portal, AdapterError)
         enriched_payload = dict(payload)
         enriched_payload["portal_key"] = portal["portal_key"]
         enriched_payload["portal_url"] = portal["portal_url"]
@@ -1076,19 +1067,19 @@ class PetitionAdapter(BaseChannelAdapter):
         gate_report = self._run_gate_check(enriched_payload)
         if not gate_report["passed"]:
             raise AdapterError("网上信访硬门禁拦截，拒绝生成待批单：\n- " + "\n- ".join(gate_report["errors"]))
-        if _petition_quota_used_today(self.approvals):
+        if not is_evaluate and _petition_quota_used_today(self.approvals):
             gate_report.setdefault("warnings", []).append(
                 "今日已有网上信访提交或待核实记录（每日1件稀缺配额），确认提交前请先核实今日额度"
             )
 
         preview_shot = str(payload.get("preview_screenshot") or "")
-        if payload.get("live_prefill") and self.is_guangdong_unified_portal:
+        if not is_evaluate and payload.get("live_prefill") and self.is_guangdong_unified_portal:
             pre_res = self._fill_guangdong_petition_form(enriched_payload, do_submit=False)
             preview_shot = str(pre_res.get("preview_screenshot") or preview_shot)
 
         record = self.approvals.create(
             channel=self.channel_id,
-            target_label=f"网上信访 · {portal['display_name']}（每日1件稀缺配额） → {organ}",
+            target_label=target_label,
             summary=summary,
             payload=enriched_payload,
             gate_report=gate_report,
@@ -1114,17 +1105,16 @@ class PetitionAdapter(BaseChannelAdapter):
         payload = rec["payload"]
         if channel_login.anonymous(payload):
             raise PreSubmissionError("安全红线：网上信访不支持匿名模式，已拦截实名账号递交。")
-        if (
-            rec.get("approved_by") != "owner"
-            and not payload.get("allow_daily_quota_override")
-            and _petition_quota_used_today(self.approvals, exclude_id=approval_id)
-        ):
+        if pe.should_block_daily_quota(rec, payload, self.approvals, approval_id, _petition_quota_used_today):
             raise PreSubmissionError("安全红线：今日已有网上信访提交或待核实记录，为保护每日1件稀缺配额已拦截自动提交。")
-        if petition_uses_web_plan(self.channel_id, payload):
+        if pe.uses_web_plan(self.channel_id, payload, petition_uses_web_plan):
             return self._commit_web_plan(approval_id, payload)
         self.approvals.claim_for_commit(approval_id)
         try:
-            receipt = self._verified_submission(payload, submit_fn)
+            receipt = pe.dispatch_petition_commit(
+                self, payload, submit_fn,
+                approval_id=approval_id, browser_fn=browser, sm_mod=sm, error_cls=PreSubmissionError,
+            )
         except PreSubmissionError:
             self.approvals.release_commit_claim(approval_id)
             raise
@@ -1211,6 +1201,11 @@ class PetitionAdapter(BaseChannelAdapter):
             self.session_key = str(self.portal_info.get("session_group") or f"petition_{self.portal_key}")
         if payload.get("portal_url") and self.portal_url != payload["portal_url"]:
             raise PreSubmissionError("信访网站与确认时不一致，请重新核对。")
+
+    def _commit_live_petition_evaluation(self, payload: dict[str, Any], *, approval_id: str = "") -> dict[str, Any]:
+        return pe.commit_live_petition_evaluation(
+            self, payload, approval_id=approval_id, browser_fn=browser, sm_mod=sm, error_cls=PreSubmissionError
+        )
 
     def _commit_live_petition_submission(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.is_guangdong_unified_portal:

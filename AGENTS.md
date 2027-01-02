@@ -49,7 +49,9 @@ python3 scripts/gate_check.py --channel skill-audit --skill-dir .
 ## Do not
 
 - Do not bypass `ApprovalStore` or submit any external email, court filing, petition, or regulatory report without explicit four-digit confirmation from the user. Never use the generic Playwright MCP browser to click a final submit/send/confirm/payment button; always route final submissions through the channel adapter + `ApprovalStore`.
-- **Optional Tier-2 policy (`config/autonomy.example.json`)**: Disabled by default (`"enabled": false`, `"max_per_day": 0`) in this open-source distribution. Even if explicitly opted in by a local operator via local `~/.config/legal-advisor/autonomy.json`, all Tier-1 judicial, administrative reconsideration, prosecutorial supervision, petition review, withdrawal, settlement, and payment actions remain code-blocked and strictly human-confirmed.
+- **Optional Tier-2 policy (`config/autonomy.example.json`)**: Disabled by default (`"enabled": false`, `"max_per_day": 0`) in this open-source distribution. Unlinked first-time matters and all Tier-1 judicial filings/appeals/retrials/protests/reconsideration/terminal `信访复核`/withdrawals/settlements/payments remain code-blocked and strictly human-confirmed.
+  - When explicitly opted in via local `~/.config/legal-advisor/autonomy.json`, established active real-name cases may allow bounded non-dispositive follow-ups (`womail` with prior/case/route-discovered `.gov.cn` recipients, `gd_ysqgk`, `12309` procedural supervision only, `12388`, `12389`).
+  - Optional Tier-2 also supports `court_online` read-only `dossier_reading_request` & scoped `--court` + `--keep >= 1` draft cleanup, `"不满意"` `petition_evaluate`, `petition_review`, and official `https://*.gov.cn` portals.
 - Explicitly declare the per-action identity mode (`real_name` vs `anonymous`) when submitting to platforms that support both modes; never silently switch identity mode without approval.
 - Do not pin third-party GitHub Actions to mutable tags; always use full commit SHAs with minimal permissions (`contents: read`).
 
